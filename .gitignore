@@ -1,0 +1,21 @@
+# Local config with secrets/LAN endpoints (use config.example.yaml as template)
+config.yaml
+.env
+*.local.yaml
+
+# Runtime plaintext data (contacts, logs, stickers)
+data/
+
+# Build outputs & logs
+dist/
+*.exe
+*.out
+*.log
+/momo
+
+# Editor & Obsidian state
+.obsidian/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

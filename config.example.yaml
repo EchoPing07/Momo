@@ -1,0 +1,50 @@
+agent:
+  name: "毛毛"
+  data_dir: "./data"
+
+dashboard:
+  enabled: true
+  addr: "0.0.0.0:10088"
+  password: "password"
+
+llm:
+  default:
+    base_url: "https://api.deepseek.com/v1"
+    api_key: "${MOMO_API_KEY}"
+    model: "deepseek-v4.1-flash"
+    timeout_sec: 45
+  planner:
+    temperature: 0.3
+  replyer:
+    temperature: 0.85
+  memory:
+    temperature: 0.2
+
+dream:
+  idle_minutes: 5
+  min_new_messages: 3
+  deep_dream_cron: "0 4 * * *"
+
+channels:
+  webchat:
+    enabled: true
+  qq:
+    enabled: false
+    app_id: "${QQ_APP_ID}"
+    client_secret: "${QQ_CLIENT_SECRET}"
+
+plugins:
+  dir: "./plugins"
+  builtin:
+    debounce:
+      enabled: true
+      wait_ms: 4500
+    memory_inject:
+      enabled: true
+      recent_messages: 20
+    dream_memory:
+      enabled: true
+    human_split:
+      enabled: true
+      min_delay_ms: 400
+      max_delay_ms: 1500

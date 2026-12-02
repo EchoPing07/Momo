@@ -1,0 +1,13 @@
+name: demo_time
+version: "0.1.0"
+description: 示例外部子进程插件：向决策层注入当前服务器时间并提供查时间工具
+enabled: true
+command: ["python3", "main.py"]
+hooks:
+  - before_think
+tools:
+  - name: get_current_time
+    description: 获取当前服务器本地日期、星期与精确时间
+    parameters:
+      type: object
+      properties: {}
