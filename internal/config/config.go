@@ -70,9 +70,21 @@ type LegacyWebUIConfig struct {
 }
 
 type QQConfig struct {
-	Enabled      bool   `yaml:"enabled" json:"enabled"`
-	AppID        string `yaml:"app_id,omitempty" json:"app_id,omitempty"`
-	ClientSecret string `yaml:"client_secret,omitempty" json:"client_secret,omitempty"`
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	AppID           string `yaml:"app_id,omitempty" json:"app_id,omitempty"`
+	ClientSecret    string `yaml:"client_secret,omitempty" json:"client_secret,omitempty"`
+	Mode            string `yaml:"mode,omitempty" json:"mode,omitempty"`                           // "websocket" (default) | "webhook"
+	Sandbox         bool   `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`                     // true -> use sandbox API host when api_base_url is empty
+	APIBaseURL      string `yaml:"api_base_url,omitempty" json:"api_base_url,omitempty"`           // default: https://api.bot.qq.com
+	TokenURL        string `yaml:"token_url,omitempty" json:"token_url,omitempty"`                 // default: https://api.bot.qq.com/app/getAppAccessToken
+	SendMode        string `yaml:"send_mode,omitempty" json:"send_mode,omitempty"`                 // "proactive" (default) | "passive_first"
+	PassiveFallback *bool  `yaml:"passive_fallback,omitempty" json:"passive_fallback,omitempty"`   // default: true (fallback to passive reply if proactive fails & fresh msg_id exists)
+	Intents         int    `yaml:"intents,omitempty" json:"intents,omitempty"`                     // default: 1<<25 (GROUP_AND_C2C_EVENT only, no guild)
+	WebhookAddr     string `yaml:"webhook_addr,omitempty" json:"webhook_addr,omitempty"`           // default: 0.0.0.0:8080 (webhook mode)
+	WebhookPath     string `yaml:"webhook_path,omitempty" json:"webhook_path,omitempty"`           // default: /qq/webhook
+	WebhookTLSCert  string `yaml:"webhook_tls_cert,omitempty" json:"webhook_tls_cert,omitempty"`   // optional TLS cert file for direct HTTPS webhook
+	WebhookTLSKey   string `yaml:"webhook_tls_key,omitempty" json:"webhook_tls_key,omitempty"`     // optional TLS key file for direct HTTPS webhook
+	VerifySignature *bool  `yaml:"verify_signature,omitempty" json:"verify_signature,omitempty"`   // default: true (Ed25519 signature check in webhook mode)
 }
 
 type PluginsConfig struct {
@@ -326,8 +338,16 @@ func resolveConfig(raw Config) Config {
 	res.LLM.Planner = resolveEndpoint(raw.LLM.Planner)
 	res.LLM.Replyer = resolveEndpoint(raw.LLM.Replyer)
 	res.LLM.Memory = resolveEndpoint(raw.LLM.Memory)
-	res.Channels.QQ.AppID = ExpandEnv(raw.Channels.QQ.AppID)
-	res.Channels.QQ.ClientSecret = ExpandEnv(raw.Channels.QQ.ClientSecret)
+	res.Channels.QQ.AppID = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.AppID))
+	res.Channels.QQ.ClientSecret = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.ClientSecret))
+	res.Channels.QQ.Mode = strings.ToLower(strings.TrimSpace(ExpandEnv(raw.Channels.QQ.Mode)))
+	res.Channels.QQ.APIBaseURL = strings.TrimRight(strings.TrimSpace(ExpandEnv(raw.Channels.QQ.APIBaseURL)), "/")
+	res.Channels.QQ.TokenURL = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.TokenURL))
+	res.Channels.QQ.SendMode = strings.ToLower(strings.TrimSpace(ExpandEnv(raw.Channels.QQ.SendMode)))
+	res.Channels.QQ.WebhookAddr = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookAddr))
+	res.Channels.QQ.WebhookPath = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookPath))
+	res.Channels.QQ.WebhookTLSCert = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookTLSCert))
+	res.Channels.QQ.WebhookTLSKey = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookTLSKey))
 	res.Plugins.Dir = ExpandEnv(raw.Plugins.Dir)
 	return res
 }

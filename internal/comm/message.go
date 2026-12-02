@@ -114,10 +114,11 @@ func (m Message) ImageURLs() []string {
 	var urls []string
 	for _, s := range m.Segments {
 		if s.Type == SegImage || s.Type == SegSticker {
-			if strings.TrimSpace(s.URL) != "" {
-				urls = append(urls, s.URL)
-			} else if strings.TrimSpace(s.Path) != "" {
+			// Prefer locally cached Path when available so both local and cloud LLMs receive reliable base64 media.
+			if strings.TrimSpace(s.Path) != "" {
 				urls = append(urls, s.Path)
+			} else if strings.TrimSpace(s.URL) != "" {
+				urls = append(urls, s.URL)
 			}
 		}
 	}

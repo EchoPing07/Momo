@@ -1,6 +1,61 @@
 package core
 
-import "testing"
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"momo/internal/comm"
+	"momo/internal/config"
+	"momo/internal/plugin"
+)
+
+type stubChannel struct{ name string }
+
+func (s stubChannel) Name() string                                      { return s.name }
+func (s stubChannel) Info() comm.ChannelInfo                            { return comm.ChannelInfo{Name: s.name, Enabled: true} }
+func (s stubChannel) Start(context.Context, comm.InboundHandler) error  { return nil }
+func (s stubChannel) Send(context.Context, comm.SendRequest) error      { return nil }
+func (s stubChannel) Stop(context.Context) error                        { return nil }
+
+func TestResolveTargetIgnoresInvalidPlannerTargetChannel(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.Load(filepath.Join(dir, "missing.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contacts, err := comm.NewContactManager(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _, err := contacts.ResolveGroup("qq", "QQ_GRP_OPENID_123", "测试群")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := comm.NewChannelRegistry()
+	reg.Register(stubChannel{name: "webchat"})
+	reg.Register(stubChannel{name: "qq"})
+	eng := NewEngine(cfgMgr, contacts, plugin.NewManager(), reg)
+
+	src := comm.Message{
+		Channel:  "qq",
+		ConvKey:  "group:" + g.ID,
+		SenderID: "stranger_1",
+		GroupID:  g.ID,
+	}
+
+	// Regression: Planner outputting "group" or group_id in target_channel must NOT break routing
+	for _, bogus := range []string{"group", g.ID, "dm"} {
+		_, ch, _, gid, platformID := eng.resolveTarget(src, PlannerAction{
+			Type:          "reply",
+			TargetConv:    "current",
+			TargetChannel: bogus,
+		})
+		if ch != "qq" || gid != g.ID || platformID != "QQ_GRP_OPENID_123" {
+			t.Fatalf("bogus target_channel=%q broke routing: ch=%q gid=%q platformID=%q", bogus, ch, gid, platformID)
+		}
+	}
+}
 
 func TestParsePlannerOutputWithFencesAndThink(t *testing.T) {
 	raw := `<think>

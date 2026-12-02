@@ -424,6 +424,8 @@ func (e *Engine) processTurn(ctx context.Context, convKey string, batch []comm.M
 				}); err != nil {
 					log.Printf("[core] channel %s send error: %v", targetCh, err)
 				}
+			} else {
+				log.Printf("[core] channel %q not found in registry; reply to %s was not delivered", targetCh, targetConv)
 			}
 			e.bus.Publish("message", outMsg)
 			rTrace.SentCount++
@@ -447,24 +449,34 @@ func (e *Engine) resolveTarget(src comm.Message, act PlannerAction) (convKey, ch
 			personID = p.ID
 			groupID = ""
 			convKey = "dm:" + p.ID
-			if act.TargetChannel != "" {
-				channel = act.TargetChannel
+			if tc := strings.TrimSpace(act.TargetChannel); tc != "" {
+				if _, ok := e.registry.Get(tc); ok {
+					channel = tc
+				}
 			}
 			if acc, ok := p.Accounts[channel]; ok {
 				platformTargetID = acc
 			} else {
 				for chName, acc := range p.Accounts {
-					channel = chName
-					platformTargetID = acc
-					break
+					if _, ok := e.registry.Get(chName); ok {
+						channel = chName
+						platformTargetID = acc
+						break
+					}
 				}
 			}
 			return
 		}
 	}
 
-	if act.TargetChannel != "" {
-		channel = act.TargetChannel
+	// Only override channel when Planner specifies an actual registered channel name (e.g. "qq", "webchat").
+	// Guards against LLM outputting "group" or a group_id in target_channel.
+	if tc := strings.TrimSpace(act.TargetChannel); tc != "" {
+		if _, ok := e.registry.Get(tc); ok {
+			channel = tc
+		} else {
+			log.Printf("[core] ignoring unknown planner target_channel %q, keeping source channel %q", tc, channel)
+		}
 	}
 	if groupID != "" {
 		if g, err := e.contacts.GetGroup(groupID); err == nil {
@@ -713,10 +725,24 @@ func (e *Engine) ProactiveSend(ctx context.Context, convKey string, channel stri
 	if err != nil {
 		return err
 	}
+	isGroup := strings.HasPrefix(convKey, "group:")
+	var targetPersonID, targetGroupID, platformTargetID string
+	if isGroup {
+		targetGroupID = strings.TrimPrefix(convKey, "group:")
+		if g, gErr := e.contacts.GetGroup(targetGroupID); gErr == nil {
+			platformTargetID = g.Accounts[channel]
+		}
+	} else if strings.HasPrefix(convKey, "dm:") {
+		targetPersonID = strings.TrimPrefix(convKey, "dm:")
+		if p, pErr := e.contacts.GetPerson(targetPersonID); pErr == nil {
+			platformTargetID = p.Accounts[channel]
+		}
+	}
+
 	history, _ := e.contacts.ReadRecentLogs(convKey, 15)
 	text, err := e.brain.Reply(ctx, ReplyerInput{
 		ConvKey:        convKey,
-		IsGroup:        strings.HasPrefix(convKey, "group:"),
+		IsGroup:        isGroup,
 		SelfProfile:    selfProf.Content,
 		RecentMessages: history,
 		Intent:         intent,
@@ -740,17 +766,24 @@ func (e *Engine) ProactiveSend(ctx context.Context, convKey string, channel stri
 			SenderID:   "self",
 			SenderName: agentName,
 			IsSelf:     true,
+			GroupID:    targetGroupID,
 			Segments:   b.NormalizedSegments(),
 			Timestamp:  time.Now(),
 		}
 		_, _ = e.contacts.AppendLog(convKey, outMsg)
 		if ch != nil {
-			_ = ch.Send(ctx, comm.SendRequest{
-				ConvKey:       convKey,
-				TargetChannel: channel,
-				SenderName:    agentName,
-				Bubble:        b,
-			})
+			if sendErr := ch.Send(ctx, comm.SendRequest{
+				ConvKey:          convKey,
+				TargetChannel:    channel,
+				TargetPersonID:   targetPersonID,
+				TargetGroupID:    targetGroupID,
+				PlatformTargetID: platformTargetID,
+				SenderName:       agentName,
+				Bubble:           b,
+			}); sendErr != nil {
+				log.Printf("[core] proactive send via channel %s error: %v", channel, sendErr)
+				return sendErr
+			}
 		}
 		e.bus.Publish("message", outMsg)
 	}

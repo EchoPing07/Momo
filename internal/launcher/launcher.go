@@ -106,7 +106,11 @@ func Run(ctx context.Context, configPath string) error {
 	// Register chat channels uniformly into ChannelRegistry
 	webChatCh := webchat.NewChannel(cfg.Channels.WebChat.Enabled, nil)
 	registry.Register(webChatCh)
-	registry.Register(qq.NewChannel(cfgMgr))
+	registry.Register(qq.NewChannel(
+		cfgMgr,
+		qq.WithContacts(contacts),
+		qq.WithEventPublisher(engine.Bus().Publish),
+	))
 
 	if err := registry.StartAll(ctx, engine.HandleInbound); err != nil {
 		pluginMgr.CloseAll()

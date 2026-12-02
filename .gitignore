@@ -2,6 +2,8 @@
 config.yaml
 .env
 *.local.yaml
+docs/deploy.md
+reference/
 
 # Runtime plaintext data (contacts, logs, stickers)
 data/

@@ -32,6 +32,15 @@ channels:
     enabled: false
     app_id: "${QQ_APP_ID}"
     client_secret: "${QQ_CLIENT_SECRET}"
+    # 接入模式: "websocket" (默认，免公网域名/证书) 或 "webhook" (HTTP/HTTPS 回调，含 Ed25519 验签)
+    mode: "websocket"
+    # 发信模式: "proactive" (默认主动发消息，不依赖 msg_id 次数限制) 或 "passive_first" (优先被动回复)
+    send_mode: "proactive"
+    # 主动发消息失败时（如对方未开启主动推送），若存在有效 msg_id 则自动降级为被动回复
+    passive_fallback: true
+    # 仅在 mode: "webhook" 时生效（QQ 开放平台允许回调端口: 80/443/8080/8443）
+    webhook_addr: "0.0.0.0:8080"
+    webhook_path: "/qq/webhook"
 
 plugins:
   dir: "./plugins"

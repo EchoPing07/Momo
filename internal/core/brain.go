@@ -103,8 +103,9 @@ func (b *Brain) Plan(ctx context.Context, in PlannerInput) (*PlannerDecision, st
 决策原则：
 1. 私聊一般应回复（除非明显是无意义刷屏或对方只是发了个告别句号）。
 2. 群聊里如果话题与你无关、大家在闲聊且没人提到你，可以选择 {"type": "ignore"} 潜水不打扰；如果提到你、问大家意见或你有自然接梗的冲动，则选择 reply。
-3. 严禁泄露私聊秘密到群聊；如需跨会话私聊提醒某人，可额外追加一个 reply action 并填写 target_person（如 "zhangsan"）。
-4. 若需要查询工具才能回答，先输出 use_tool，不要瞎编实时信息。`)
+3. target_channel 默认留空 ""（表示原路从当前渠道回复）；只有明确要切换平台时才填写平台渠道名（如 "qq" 或 "webchat"），绝不要填 "group" 或群 ID。
+4. 严禁泄露私聊秘密到群聊；如需跨会话私聊提醒某人，可额外追加一个 reply action 并填写 target_person（如 "zhangsan"）。
+5. 若需要查询工具才能回答，先输出 use_tool，不要瞎编实时信息。`)
 
 	var user strings.Builder
 	convKind := "私聊"

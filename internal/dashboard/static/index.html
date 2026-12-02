@@ -796,10 +796,12 @@ function renderOverviewAndChannels() {
 
   const statusMap = {
     online: ['在线', 'ok'],
+    connecting: ['连接中', 'blue'],
     disabled: ['未启用', ''],
     planned: ['待接入', 'purple'],
     unconfigured: ['缺少凭证', 'warn'],
     stopped: ['已停止', 'warn'],
+    error: ['异常', 'err'],
   };
 
   $('channelCards').innerHTML = state.channels.map(ch => {
@@ -1360,6 +1362,7 @@ function connectSSE() {
   });
   sse.addEventListener('contacts_updated', () => loadState(true));
   sse.addEventListener('plugins_updated', () => loadState(true));
+  sse.addEventListener('channel_status', () => loadState(true));
   sse.onerror = () => {
     $('sseDot').className = 'dot warn';
     $('sseText').textContent = '重连中...';
