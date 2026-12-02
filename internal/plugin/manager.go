@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"momo/internal/comm"
@@ -54,27 +55,110 @@ func (m *Manager) LoadExternalDir(dir string, host CoreHost) error {
 	return nil
 }
 
+func buildPluginInfo(p Plugin) PluginInfo {
+	info := PluginInfo{
+		Name:        p.Name(),
+		Version:     p.Version(),
+		Description: p.Description(),
+		Kind:        p.Kind(),
+		Hooks:       p.Hooks(),
+		Tools:       p.Tools(),
+		Enabled:     p.Enabled(),
+		Status:      p.Status(),
+	}
+	if cp, ok := p.(ConfigurablePlugin); ok {
+		info.Config = cp.ConfigSnapshot()
+	}
+	if ep, ok := p.(*ExternalPlugin); ok {
+		info.Dir = ep.Dir()
+		info.Command = ep.Command()
+		info.TimeoutSec = ep.TimeoutSec()
+		info.Restarts = ep.Restarts()
+		info.HasManifest = ep.ManifestPath() != ""
+	}
+	return info
+}
+
 func (m *Manager) ListInfo() []PluginInfo {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]PluginInfo, 0, len(m.plugins))
 	for _, p := range m.plugins {
-		info := PluginInfo{
-			Name:        p.Name(),
-			Version:     p.Version(),
-			Description: p.Description(),
-			Kind:        p.Kind(),
-			Hooks:       p.Hooks(),
-			Tools:       p.Tools(),
-			Enabled:     p.Enabled(),
-			Status:      p.Status(),
-		}
-		if cp, ok := p.(ConfigurablePlugin); ok {
-			info.Config = cp.ConfigSnapshot()
-		}
-		out = append(out, info)
+		out = append(out, buildPluginInfo(p))
 	}
 	return out
+}
+
+func (m *Manager) GetInfo(name string) (*PluginInfo, bool) {
+	target := strings.TrimSpace(name)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.plugins {
+		if p.Name() == target {
+			info := buildPluginInfo(p)
+			return &info, true
+		}
+	}
+	return nil, false
+}
+
+func (m *Manager) findExternal(name string) (*ExternalPlugin, error) {
+	target := strings.TrimSpace(name)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.plugins {
+		if p.Name() == target {
+			ep, ok := p.(*ExternalPlugin)
+			if !ok {
+				return nil, fmt.Errorf("plugin %q is not an external plugin", target)
+			}
+			return ep, nil
+		}
+	}
+	return nil, fmt.Errorf("plugin %q not found", target)
+}
+
+func (m *Manager) GetExternalManifest(name string) (ExternalManifestView, error) {
+	ep, err := m.findExternal(name)
+	if err != nil {
+		return ExternalManifestView{}, err
+	}
+	rawYAML, err := ep.ReadManifestRaw()
+	if err != nil {
+		return ExternalManifestView{}, err
+	}
+	return ExternalManifestView{
+		Name:       ep.Name(),
+		Path:       ep.ManifestPath(),
+		RawYAML:    rawYAML,
+		Config:     ep.ConfigSnapshot(),
+		TimeoutSec: ep.TimeoutSec(),
+		Enabled:    ep.Enabled(),
+	}, nil
+}
+
+func (m *Manager) SetExternalEnabled(name string, enabled bool) error {
+	ep, err := m.findExternal(name)
+	if err != nil {
+		return err
+	}
+	return ep.SetEnabled(enabled)
+}
+
+func (m *Manager) RestartExternal(name string) error {
+	ep, err := m.findExternal(name)
+	if err != nil {
+		return err
+	}
+	return ep.Restart()
+}
+
+func (m *Manager) UpdateExternalConfig(name string, cfg map[string]any, timeoutSec *int, rawYAML string, restart bool) error {
+	ep, err := m.findExternal(name)
+	if err != nil {
+		return err
+	}
+	return ep.UpdateConfig(cfg, timeoutSec, rawYAML, restart)
 }
 
 func (m *Manager) AllTools() []ToolSpec {

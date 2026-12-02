@@ -21,17 +21,24 @@ import (
 )
 
 type dashboardBackendAdapter struct {
-	engine  *core.Engine
-	webchat *webchat.Channel
+	engine *core.Engine
+	runCtx context.Context
 }
 
 func (a *dashboardBackendAdapter) Contacts() *comm.ContactManager  { return a.engine.Contacts() }
 func (a *dashboardBackendAdapter) Config() *config.Manager         { return a.engine.Config() }
 func (a *dashboardBackendAdapter) Channels() *comm.ChannelRegistry { return a.engine.Channels() }
-func (a *dashboardBackendAdapter) WebChat() *webchat.Channel       { return a.webchat }
-func (a *dashboardBackendAdapter) ListPlugins() any                { return a.engine.Plugins().ListInfo() }
+func (a *dashboardBackendAdapter) Plugins() *plugin.Manager        { return a.engine.Plugins() }
 func (a *dashboardBackendAdapter) RecentTraces() any               { return a.engine.RecentTraces() }
 func (a *dashboardBackendAdapter) DreamLogs() any                  { return a.engine.DreamLogs() }
+
+func (a *dashboardBackendAdapter) RestartChannel(name string) error {
+	runCtx := a.runCtx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	return a.engine.Channels().RestartChannel(runCtx, name, a.engine.HandleInbound)
+}
 
 func (a *dashboardBackendAdapter) TriggerDream(ctx context.Context, convKey string, force bool) (any, error) {
 	return a.engine.TriggerIdle(ctx, convKey, "manual", force)
@@ -104,7 +111,13 @@ func Run(ctx context.Context, configPath string) error {
 	}
 
 	// Register chat channels uniformly into ChannelRegistry
-	webChatCh := webchat.NewChannel(cfg.Channels.WebChat.Enabled, nil)
+	webChatCh := webchat.NewChannel(
+		cfg.Channels.WebChat.Enabled,
+		nil,
+		webchat.WithConfig(cfgMgr),
+		webchat.WithContacts(contacts),
+		webchat.WithEventPublisher(engine.Bus().Publish),
+	)
 	registry.Register(webChatCh)
 	registry.Register(qq.NewChannel(
 		cfgMgr,
@@ -120,13 +133,9 @@ func Run(ctx context.Context, configPath string) error {
 	// Start decoupled Launcher Web Dashboard
 	var dashSrv *dashboard.Server
 	if cfg.Dashboard.Enabled {
-		var activeWebChat *webchat.Channel
-		if cfg.Channels.WebChat.Enabled {
-			activeWebChat = webChatCh
-		}
 		dashSrv = dashboard.NewServer(&dashboardBackendAdapter{
-			engine:  engine,
-			webchat: activeWebChat,
+			engine: engine,
+			runCtx: ctx,
 		})
 		if err := dashSrv.Start(); err != nil {
 			registry.StopAll(ctx)

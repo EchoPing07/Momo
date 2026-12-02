@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,14 +23,15 @@ import (
 )
 
 type Manifest struct {
-	Name        string     `yaml:"name"`
-	Version     string     `yaml:"version"`
-	Description string     `yaml:"description"`
-	Enabled     *bool      `yaml:"enabled,omitempty"`
-	Command     []string   `yaml:"command"`
-	Hooks       []HookName `yaml:"hooks"`
-	Tools       []ToolSpec `yaml:"tools"`
-	TimeoutSec  int        `yaml:"timeout_sec,omitempty"`
+	Name        string         `yaml:"name" json:"name"`
+	Version     string         `yaml:"version" json:"version"`
+	Description string         `yaml:"description" json:"description"`
+	Enabled     *bool          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Command     []string       `yaml:"command" json:"command"`
+	Hooks       []HookName     `yaml:"hooks" json:"hooks"`
+	Tools       []ToolSpec     `yaml:"tools" json:"tools"`
+	TimeoutSec  int            `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
+	Config      map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
 }
 
 type rpcEnvelope struct {
@@ -56,10 +59,11 @@ type rpcResponse struct {
 
 // ExternalPlugin manages an external subprocess communicating via NDJSON JSON-RPC 2.0 over stdio.
 type ExternalPlugin struct {
-	manifest Manifest
-	dir      string
-	host     CoreHost
-	timeout  time.Duration
+	manifest     Manifest
+	manifestPath string
+	dir          string
+	host         CoreHost
+	timeout      time.Duration
 
 	mu       sync.Mutex
 	writeMu  sync.Mutex
@@ -71,6 +75,37 @@ type ExternalPlugin struct {
 	closed   bool
 	status   string
 	restarts int
+}
+
+var (
+	_ Plugin             = (*ExternalPlugin)(nil)
+	_ ConfigurablePlugin = (*ExternalPlugin)(nil)
+)
+
+func cloneConfigValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneConfigMap(val)
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = cloneConfigValue(item)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
+func cloneConfigMap(m map[string]any) map[string]any {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneConfigValue(v)
+	}
+	return out
 }
 
 func LoadExternalPlugin(manifestPath string, host CoreHost) (*ExternalPlugin, error) {
@@ -94,12 +129,13 @@ func LoadExternalPlugin(manifestPath string, host CoreHost) (*ExternalPlugin, er
 	}
 
 	ep := &ExternalPlugin{
-		manifest: m,
-		dir:      filepath.Dir(manifestPath),
-		host:     host,
-		timeout:  timeout,
-		pending:  make(map[string]chan rpcResponse),
-		status:   "stopped",
+		manifest:     m,
+		manifestPath: manifestPath,
+		dir:          filepath.Dir(manifestPath),
+		host:         host,
+		timeout:      timeout,
+		pending:      make(map[string]chan rpcResponse),
+		status:       "stopped",
 	}
 
 	if !ep.Enabled() {
@@ -115,24 +151,281 @@ func LoadExternalPlugin(manifestPath string, host CoreHost) (*ExternalPlugin, er
 	return ep, nil
 }
 
-func (p *ExternalPlugin) Name() string        { return p.manifest.Name }
-func (p *ExternalPlugin) Version() string     { return p.manifest.Version }
-func (p *ExternalPlugin) Description() string { return p.manifest.Description }
-func (p *ExternalPlugin) Kind() string        { return "external" }
-func (p *ExternalPlugin) Hooks() []HookName   { return p.manifest.Hooks }
-func (p *ExternalPlugin) Tools() []ToolSpec   { return p.manifest.Tools }
+func (p *ExternalPlugin) Name() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.manifest.Name
+}
 
-func (p *ExternalPlugin) Enabled() bool {
+func (p *ExternalPlugin) Version() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.manifest.Version
+}
+
+func (p *ExternalPlugin) Description() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.manifest.Description
+}
+
+func (p *ExternalPlugin) Kind() string { return "external" }
+
+func (p *ExternalPlugin) Hooks() []HookName {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.manifest.Hooks)
+}
+
+func (p *ExternalPlugin) Tools() []ToolSpec {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.manifest.Tools)
+}
+
+func (p *ExternalPlugin) enabledLocked() bool {
 	if p.manifest.Enabled != nil {
 		return *p.manifest.Enabled
 	}
 	return true
 }
 
+func (p *ExternalPlugin) Enabled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.enabledLocked()
+}
+
 func (p *ExternalPlugin) Status() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.status
+}
+
+func (p *ExternalPlugin) Dir() string          { return p.dir }
+func (p *ExternalPlugin) ManifestPath() string { return p.manifestPath }
+
+func (p *ExternalPlugin) Command() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.manifest.Command)
+}
+
+func (p *ExternalPlugin) TimeoutSec() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.manifest.TimeoutSec > 0 {
+		return p.manifest.TimeoutSec
+	}
+	return int(p.timeout / time.Second)
+}
+
+func (p *ExternalPlugin) Restarts() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.restarts
+}
+
+func (p *ExternalPlugin) ConfigSnapshot() map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneConfigMap(p.manifest.Config)
+}
+
+func (p *ExternalPlugin) ReadManifestRaw() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.manifestPath == "" {
+		return "", errors.New("manifest path is empty")
+	}
+	data, err := os.ReadFile(p.manifestPath)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (p *ExternalPlugin) writeManifestBytesLocked(data []byte) error {
+	if p.manifestPath == "" {
+		return errors.New("manifest path is empty")
+	}
+	dir := filepath.Dir(p.manifestPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("mkdir plugin dir: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(dir, ".plugin-*.yaml.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp manifest: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		tmpFile.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("write temp manifest: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("close temp manifest: %w", err)
+	}
+	if err := os.Rename(tmpPath, p.manifestPath); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("rename temp manifest: %w", err)
+	}
+	return nil
+}
+
+func (p *ExternalPlugin) detachProcessLocked(newStatus string) (*exec.Cmd, io.WriteCloser) {
+	cmd := p.cmd
+	p.cmd = nil
+	p.running = false
+	p.status = newStatus
+
+	p.writeMu.Lock()
+	stdin := p.stdin
+	p.stdin = nil
+	p.writeMu.Unlock()
+
+	for id, ch := range p.pending {
+		ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: "plugin subprocess stopped"}}
+		delete(p.pending, id)
+	}
+	return cmd, stdin
+}
+
+func terminateProcess(cmd *exec.Cmd, stdin io.WriteCloser) {
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
+func (p *ExternalPlugin) SetEnabled(enabled bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	next := p.manifest
+	en := enabled
+	next.Enabled = &en
+	data, err := yaml.Marshal(&next)
+	if err != nil {
+		return fmt.Errorf("marshal plugin.yaml: %w", err)
+	}
+	if err := p.writeManifestBytesLocked(data); err != nil {
+		return err
+	}
+	p.manifest = next
+
+	if !enabled {
+		oldCmd, oldStdin := p.detachProcessLocked("disabled")
+		terminateProcess(oldCmd, oldStdin)
+		return nil
+	}
+
+	if !p.running {
+		p.restarts = 0
+		p.closed = false
+		if err := p.startLocked(); err != nil {
+			p.status = fmt.Sprintf("start failed: %v", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *ExternalPlugin) Restart() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if !p.enabledLocked() {
+		return errors.New("插件已停用，请先启用后再重启")
+	}
+	oldCmd, oldStdin := p.detachProcessLocked("restarting")
+	terminateProcess(oldCmd, oldStdin)
+
+	p.restarts = 0
+	p.closed = false
+	if err := p.startLocked(); err != nil {
+		p.status = fmt.Sprintf("restart failed: %v", err)
+		return err
+	}
+	return nil
+}
+
+func (p *ExternalPlugin) UpdateConfig(cfg map[string]any, timeoutSec *int, rawYAML string, restart bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var next Manifest
+	var data []byte
+	if strings.TrimSpace(rawYAML) != "" {
+		if err := yaml.Unmarshal([]byte(rawYAML), &next); err != nil {
+			return fmt.Errorf("parse plugin.yaml: %w", err)
+		}
+		if len(next.Command) == 0 {
+			return errors.New("plugin.yaml missing command")
+		}
+		if strings.TrimSpace(next.Name) == "" {
+			next.Name = p.manifest.Name
+		}
+		data = []byte(rawYAML)
+	} else {
+		next = p.manifest
+		if cfg != nil {
+			next.Config = cloneConfigMap(cfg)
+		}
+		if timeoutSec != nil && *timeoutSec > 0 {
+			next.TimeoutSec = *timeoutSec
+		}
+		var err error
+		data, err = yaml.Marshal(&next)
+		if err != nil {
+			return fmt.Errorf("marshal plugin.yaml: %w", err)
+		}
+	}
+
+	if err := p.writeManifestBytesLocked(data); err != nil {
+		return err
+	}
+	p.manifest = next
+	timeout := 15 * time.Second
+	if next.TimeoutSec > 0 {
+		timeout = time.Duration(next.TimeoutSec) * time.Second
+	}
+	p.timeout = timeout
+
+	if !p.enabledLocked() {
+		if p.running || p.cmd != nil {
+			oldCmd, oldStdin := p.detachProcessLocked("disabled")
+			terminateProcess(oldCmd, oldStdin)
+		} else {
+			p.status = "disabled"
+		}
+		return nil
+	}
+
+	if restart {
+		oldCmd, oldStdin := p.detachProcessLocked("restarting")
+		terminateProcess(oldCmd, oldStdin)
+		p.restarts = 0
+		p.closed = false
+		if err := p.startLocked(); err != nil {
+			p.status = fmt.Sprintf("restart failed: %v", err)
+			return err
+		}
+		return nil
+	}
+
+	if !p.running {
+		p.restarts = 0
+		p.closed = false
+		if err := p.startLocked(); err != nil {
+			p.status = fmt.Sprintf("start failed: %v", err)
+			return err
+		}
+	}
+	return nil
 }
 
 func resolveExecutable(bin string) (string, error) {
@@ -152,6 +445,9 @@ func (p *ExternalPlugin) startLocked() error {
 	if p.closed {
 		return errors.New("plugin closed")
 	}
+	if len(p.manifest.Command) == 0 {
+		return errors.New("plugin missing command")
+	}
 	exe, err := resolveExecutable(p.manifest.Command[0])
 	if err != nil {
 		return err
@@ -159,7 +455,20 @@ func (p *ExternalPlugin) startLocked() error {
 	args := p.manifest.Command[1:]
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = p.dir
-	cmd.Env = os.Environ()
+
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "MOMO_PLUGIN_CONFIG=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if len(p.manifest.Config) > 0 {
+		if cfgJSON, err := json.Marshal(p.manifest.Config); err == nil {
+			env = append(env, "MOMO_PLUGIN_CONFIG="+string(cfgJSON))
+		}
+	}
+	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -178,28 +487,31 @@ func (p *ExternalPlugin) startLocked() error {
 		return err
 	}
 
+	name := p.manifest.Name
 	p.cmd = cmd
+	p.writeMu.Lock()
 	p.stdin = stdin
+	p.writeMu.Unlock()
 	p.running = true
 	p.status = "running"
 
-	go p.readStdout(stdout, cmd)
-	go p.readStderr(stderr)
+	go p.readStdout(stdout, cmd, name)
+	go p.readStderr(stderr, name)
 	go p.watchExit(cmd)
 
-	log.Printf("[plugin:%s] started subprocess (%s %v)", p.manifest.Name, exe, args)
+	log.Printf("[plugin:%s] started subprocess (%s %v)", name, exe, args)
 	return nil
 }
 
-func (p *ExternalPlugin) readStderr(r io.Reader) {
+func (p *ExternalPlugin) readStderr(r io.Reader, name string) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 32*1024), 1024*1024)
 	for sc.Scan() {
-		log.Printf("[plugin:%s:stderr] %s", p.manifest.Name, sc.Text())
+		log.Printf("[plugin:%s:stderr] %s", name, sc.Text())
 	}
 }
 
-func (p *ExternalPlugin) readStdout(r io.Reader, cmd *exec.Cmd) {
+func (p *ExternalPlugin) readStdout(r io.Reader, cmd *exec.Cmd, name string) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -209,7 +521,7 @@ func (p *ExternalPlugin) readStdout(r io.Reader, cmd *exec.Cmd) {
 		}
 		var env rpcEnvelope
 		if err := json.Unmarshal(line, &env); err != nil {
-			log.Printf("[plugin:%s] invalid jsonrpc line: %v", p.manifest.Name, err)
+			log.Printf("[plugin:%s] invalid jsonrpc line: %v", name, err)
 			continue
 		}
 		// Reverse RPC call from plugin -> core
@@ -238,7 +550,11 @@ func (p *ExternalPlugin) watchExit(cmd *exec.Cmd) {
 		p.mu.Unlock()
 		return
 	}
+	name := p.manifest.Name
 	p.running = false
+	p.writeMu.Lock()
+	p.stdin = nil
+	p.writeMu.Unlock()
 	for id, ch := range p.pending {
 		ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: "plugin subprocess exited"}}
 		delete(p.pending, id)
@@ -248,15 +564,22 @@ func (p *ExternalPlugin) watchExit(cmd *exec.Cmd) {
 		p.mu.Unlock()
 		return
 	}
+	if !p.enabledLocked() {
+		p.status = "disabled"
+		p.mu.Unlock()
+		return
+	}
 	p.restarts++
 	restarts := p.restarts
 	p.status = fmt.Sprintf("crashed (%v), restarting", err)
 	p.mu.Unlock()
 
-	log.Printf("[plugin:%s] exited unexpectedly: %v (attempt %d)", p.manifest.Name, err, restarts)
+	log.Printf("[plugin:%s] exited unexpectedly: %v (attempt %d)", name, err, restarts)
 	if restarts > 5 {
 		p.mu.Lock()
-		p.status = "failed (too many restarts)"
+		if p.cmd == cmd {
+			p.status = "failed (too many restarts)"
+		}
 		p.mu.Unlock()
 		return
 	}
@@ -265,7 +588,7 @@ func (p *ExternalPlugin) watchExit(cmd *exec.Cmd) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed || !p.enabledLocked() || p.cmd != cmd {
 		return
 	}
 	if startErr := p.startLocked(); startErr != nil {
@@ -378,9 +701,12 @@ func (p *ExternalPlugin) writeJSON(v any) error {
 
 func (p *ExternalPlugin) call(ctx context.Context, method string, params any, out any) error {
 	p.mu.Lock()
+	name := p.manifest.Name
+	timeout := p.timeout
 	if !p.running {
+		status := p.status
 		p.mu.Unlock()
-		return fmt.Errorf("plugin %s is not running (%s)", p.manifest.Name, p.status)
+		return fmt.Errorf("plugin %s is not running (%s)", name, status)
 	}
 	id := p.nextID.Add(1)
 	idKey := fmt.Sprintf("%d", id)
@@ -401,7 +727,7 @@ func (p *ExternalPlugin) call(ctx context.Context, method string, params any, ou
 		return err
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, p.timeout)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	select {
@@ -419,7 +745,7 @@ func (p *ExternalPlugin) call(ctx context.Context, method string, params any, ou
 		p.mu.Lock()
 		delete(p.pending, idKey)
 		p.mu.Unlock()
-		return fmt.Errorf("plugin %s call %s timeout/canceled: %w", p.manifest.Name, method, callCtx.Err())
+		return fmt.Errorf("plugin %s call %s timeout/canceled: %w", name, method, callCtx.Err())
 	}
 }
 
@@ -472,17 +798,9 @@ func (p *ExternalPlugin) OnIdle(ctx context.Context, in OnIdleInput) (OnIdleResu
 func (p *ExternalPlugin) Close() error {
 	p.mu.Lock()
 	p.closed = true
-	cmd := p.cmd
-	stdin := p.stdin
-	p.running = false
-	p.status = "stopped"
+	oldCmd, oldStdin := p.detachProcessLocked("stopped")
 	p.mu.Unlock()
 
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	terminateProcess(oldCmd, oldStdin)
 	return nil
 }

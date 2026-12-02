@@ -592,3 +592,64 @@ func TestProactiveSendAndMediaAndPassiveFallback(t *testing.T) {
 	}
 	_ = base64.StdEncoding // keep import used if needed
 }
+
+func TestQQUISpecReadOnlyAndMergedAccountResolution(t *testing.T) {
+	cfgMgr, contacts := newTestConfigManager(t, `
+    enabled: false
+`)
+	var statusEvents []comm.ChannelInfo
+	var evMu sync.Mutex
+	ch := NewChannel(cfgMgr, WithContacts(contacts), WithEventPublisher(func(evType string, data any) {
+		if evType == "channel_status" {
+			if info, ok := data.(comm.ChannelInfo); ok {
+				evMu.Lock()
+				statusEvents = append(statusEvents, info)
+				evMu.Unlock()
+			}
+		}
+	}))
+
+	// 1. QQ UI spec must declare read-only chat mode and NOT implement WebInputChannel
+	info := ch.Info()
+	if !info.UI.ShowInChat || info.UI.AllowWebInput || info.UI.AllowImageUpload || info.UI.AllowIdentityNew {
+		t.Fatalf("unexpected QQ UI spec: %+v", info.UI)
+	}
+	if strings.TrimSpace(info.UI.ReadOnlyHint) == "" {
+		t.Fatalf("expected non-empty ReadOnlyHint on QQ UI spec")
+	}
+	var asChannel comm.Channel = ch
+	if _, ok := asChannel.(comm.WebInputChannel); ok {
+		t.Fatalf("QQ channel must NOT implement comm.WebInputChannel")
+	}
+
+	// 2. Merged QQ extra accounts resolve cleanly via MatchAccount / PrimaryAccount
+	_, err := contacts.CreatePerson("merged_qq", "合体好友", "朋友", nil, []comm.AccountBinding{
+		{Channel: "qq", Account: "QQ_PRIMARY_1"},
+		{Channel: "qq", Account: "QQ_EXTRA_2"},
+	}, "")
+	if err != nil {
+		t.Fatalf("CreatePerson: %v", err)
+	}
+	p, created, err := ch.resolvePerson("QQ_EXTRA_2", "", "ignored")
+	if err != nil || created || p.ID != "merged_qq" {
+		t.Fatalf("expected merged extra QQ account to resolve to merged_qq, got p=%+v created=%v err=%v", p, created, err)
+	}
+	isGroup, targetID, err := ch.resolveSendTarget(comm.SendRequest{ConvKey: "dm:merged_qq"})
+	if err != nil || isGroup || targetID != "QQ_PRIMARY_1" {
+		t.Fatalf("expected resolveSendTarget to pick primary QQ account, got isGroup=%v target=%q err=%v", isGroup, targetID, err)
+	}
+
+	// 3. Stop followed by Start publishes channel_status cleanly
+	if err := ch.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := ch.Start(context.Background(), nil); err != nil {
+		t.Fatalf("Start disabled: %v", err)
+	}
+	evMu.Lock()
+	evCount := len(statusEvents)
+	evMu.Unlock()
+	if evCount < 2 {
+		t.Fatalf("expected channel_status events on Stop & Start, got %d", evCount)
+	}
+}

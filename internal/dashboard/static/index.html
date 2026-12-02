@@ -1,1504 +1,590 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>momo · 毛毛 控制台</title>
-<style>
-  :root {
-    --bg: #f4f5f7;
-    --panel: #ffffff;
-    --panel-alt: #f8f9fb;
-    --rail-bg: #111827;
-    --rail-hover: #1f2937;
-    --rail-active: #2563eb;
-    --rail-text: #d1d5db;
-    --border: #e4e7ec;
-    --border-strong: #d0d5dd;
-    --text: #182230;
-    --text-muted: #667085;
-    --accent: #2563eb;
-    --accent-soft: #eff6ff;
-    --accent-hover: #1d4ed8;
-    --success: #12b76a;
-    --success-bg: #ecfdf3;
-    --warn: #f79009;
-    --warn-bg: #fffaeb;
-    --danger: #f04438;
-    --danger-bg: #fef3f2;
-    --purple: #7a5af8;
-    --purple-bg: #f4f3ff;
-    --radius: 10px;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  }
-
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0; height: 100%; width: 100%;
-    font-family: var(--sans); color: var(--text); background: var(--bg);
-    font-size: 14px; line-height: 1.5; overflow: hidden;
-  }
-  button, input, select, textarea { font-family: inherit; font-size: inherit; }
-  button { cursor: pointer; }
-
-  .shell {
-    display: grid;
-    grid-template-columns: 204px minmax(0, 1fr);
-    height: 100vh;
-    width: 100vw;
-  }
-
-  /* Primary Navigation Rail */
-  .rail {
-    background: var(--rail-bg);
-    color: var(--rail-text);
-    display: flex;
-    flex-direction: column;
-    padding: 14px 10px;
-    gap: 10px;
-    min-height: 0;
-  }
-  .rail-brand {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 8px 12px;
-    border-bottom: 1px solid rgba(255,255,255,.08);
-  }
-  .avatar {
-    width: 34px; height: 34px; border-radius: 10px;
-    background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-    color: #fff; font-weight: 700; font-size: 15px;
-    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-  }
-  .rail-title { color: #fff; font-weight: 700; font-size: 15px; }
-  .rail-sub { font-size: 11px; color: #9ca3af; display: flex; align-items: center; gap: 5px; }
-
-  .nav-list { display: flex; flex-direction: column; gap: 4px; flex: 1; }
-  .nav-btn {
-    width: 100%; border: none; background: transparent; color: var(--rail-text);
-    padding: 9px 11px; border-radius: 8px; text-align: left;
-    display: flex; align-items: center; justify-content: space-between;
-    font-weight: 500; font-size: 13.5px; transition: background .12s, color .12s;
-  }
-  .nav-btn:hover { background: var(--rail-hover); color: #fff; }
-  .nav-btn.active { background: var(--rail-active); color: #fff; }
-  .nav-count {
-    font-size: 11px; font-family: var(--mono);
-    background: rgba(255,255,255,.12); color: #e5e7eb;
-    padding: 1px 6px; border-radius: 999px;
-  }
-
-  .rail-foot {
-    border-top: 1px solid rgba(255,255,255,.08);
-    padding-top: 10px;
-    display: flex; flex-direction: column; gap: 6px;
-  }
-  .rail-status {
-    font-size: 11.5px; color: #9ca3af; padding: 4px 8px;
-    display: flex; align-items: center; gap: 6px;
-  }
-  .rail-logout {
-    width: 100%; padding: 7px 10px; border-radius: 8px;
-    border: 1px solid rgba(255,255,255,.14); background: transparent;
-    color: #e5e7eb; font-size: 12.5px;
-  }
-  .rail-logout:hover { background: var(--rail-hover); }
-
-  /* Common Components */
-  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #98a2b3; flex-shrink: 0; }
-  .dot.ok { background: var(--success); }
-  .dot.warn { background: var(--warn); }
-  .dot.err { background: var(--danger); }
-
-  .pill {
-    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
-    font-size: 11px; font-weight: 600; background: #eef2f6; color: #475467;
-  }
-  .pill.ok { background: var(--success-bg); color: #027a48; }
-  .pill.warn { background: var(--warn-bg); color: #b54708; }
-  .pill.err { background: var(--danger-bg); color: #b42318; }
-  .pill.purple { background: var(--purple-bg); color: #5925dc; }
-  .pill.blue { background: var(--accent-soft); color: #1d4ed8; }
-
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border-strong);
-    background: #fff; color: var(--text); font-weight: 500; font-size: 13px;
-    transition: all .12s;
-  }
-  .btn:hover { background: var(--panel-alt); }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn-primary:hover { background: var(--accent-hover); }
-  .btn-purple { background: var(--purple); border-color: var(--purple); color: #fff; }
-  .btn-purple:hover { opacity: .92; }
-  .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
-  .btn-block { width: 100%; }
-
-  .view-container { min-width: 0; min-height: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
-  .view { display: none; flex: 1; min-height: 0; overflow: hidden; }
-  .view.active { display: flex; flex-direction: column; }
-
-  .page-scroll { flex: 1; overflow-y: auto; padding: 22px 26px; display: flex; flex-direction: column; gap: 18px; }
-  .page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-  .page-title { font-size: 20px; font-weight: 700; margin: 0; }
-  .page-sub { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
-
-  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 12px; }
-  .kpi-card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 14px 16px;
-  }
-  .kpi-label { font-size: 12px; color: var(--text-muted); }
-  .kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; }
-
-  .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
-  .card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
-  }
-  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .card-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-  .hint-text { font-size: 12px; color: var(--text-muted); }
-  .err-text { font-size: 12px; color: var(--danger); }
-  .mono { font-family: var(--mono); font-size: 12px; }
-  .kv-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-
-  /* Switch toggle */
-  .switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
-  .switch input { width: 34px; height: 18px; appearance: none; background: #cbd5e1; border-radius: 999px; position: relative; outline: none; transition: background .15s; cursor: pointer; }
-  .switch input:checked { background: var(--accent); }
-  .switch input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
-  .switch input:checked::after { transform: translateX(16px); }
-
-  .param-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding-top: 8px; border-top: 1px dashed var(--border); }
-  .field { display: flex; flex-direction: column; gap: 4px; }
-  .field label { font-size: 12px; font-weight: 600; color: #344054; }
-  .field input, .field select {
-    padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 8px; outline: none; background: #fff;
-  }
-  .field input:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
-
-  /* Contacts & Dream 3-col view */
-  .contacts-layout {
-    display: grid; grid-template-columns: 260px minmax(320px, 1fr) 360px;
-    flex: 1; min-height: 0;
-  }
-  .sub-sidebar {
-    background: var(--panel); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0;
-  }
-  .sub-header {
-    padding: 12px 14px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; font-weight: 700;
-  }
-  .sub-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 3px; }
-  .list-item {
-    padding: 8px 10px; border-radius: 8px; cursor: pointer;
-    display: flex; flex-direction: column; gap: 3px;
-  }
-  .list-item:hover { background: var(--panel-alt); }
-  .list-item.active { background: var(--accent-soft); color: var(--accent); }
-  .editor-pane {
-    display: flex; flex-direction: column; min-height: 0; padding: 14px 16px; gap: 10px; background: var(--bg);
-  }
-  .card-editor {
-    flex: 1; width: 100%; resize: none;
-    font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
-    padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: 10px;
-    background: #fff; color: var(--text); outline: none;
-  }
-  .card-editor:focus { border-color: var(--accent); }
-  .dream-pane {
-    background: var(--panel); border-left: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0; padding: 14px; gap: 12px; overflow-y: auto;
-  }
-
-  /* Chat & Trace 3-col view */
-  .chat-layout {
-    display: grid; grid-template-columns: 230px minmax(340px, 1fr) 410px;
-    flex: 1; min-height: 0;
-  }
-  .conv-item {
-    padding: 8px 10px; border-radius: 8px; cursor: pointer;
-    display: flex; align-items: center; gap: 9px;
-  }
-  .conv-item:hover { background: var(--panel-alt); }
-  .conv-item.active { background: var(--accent-soft); color: var(--accent); }
-  .conv-badge {
-    width: 28px; height: 28px; border-radius: 8px; background: #eef2f6; color: #344054;
-    display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 12px; flex-shrink: 0;
-  }
-  .conv-item.active .conv-badge { background: var(--accent); color: #fff; }
-
-  .chat-center { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
-  .chat-header {
-    background: var(--panel); border-bottom: 1px solid var(--border);
-    padding: 11px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  }
-  .messages { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 11px; }
-  .empty-state { margin: auto; text-align: center; color: var(--text-muted); max-width: 300px; padding: 20px; }
-  .msg-row { display: flex; flex-direction: column; max-width: 78%; }
-  .msg-row.user { align-self: flex-end; align-items: flex-end; }
-  .msg-row.self { align-self: flex-start; align-items: flex-start; }
-  .msg-head { font-size: 11px; color: var(--text-muted); margin-bottom: 3px; display: flex; gap: 6px; padding: 0 2px; }
-  .bubble {
-    padding: 9px 13px; border-radius: 12px; word-break: break-word; white-space: pre-wrap;
-    box-shadow: 0 1px 2px rgba(16,24,40,.05);
-  }
-  .msg-row.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
-  .msg-row.self .bubble { background: #fff; color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
-  .bubble img { display: block; max-width: 240px; max-height: 240px; border-radius: 8px; margin-top: 6px; cursor: zoom-in; }
-  .bubble img:first-child { margin-top: 0; }
-
-  .thinking-bar {
-    padding: 6px 16px; font-size: 12px; color: var(--accent);
-    background: var(--accent-soft); border-top: 1px solid #dbeafe;
-    display: none; align-items: center; gap: 8px;
-  }
-  .thinking-bar.show { display: flex; }
-
-  .composer { background: var(--panel); border-top: 1px solid var(--border); padding: 11px 14px; }
-  .img-preview-wrap {
-    display: none; align-items: center; gap: 10px; margin-bottom: 8px;
-    padding: 6px 10px; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px;
-  }
-  .img-preview-wrap.show { display: flex; }
-  .img-preview-wrap img { height: 46px; width: 46px; object-fit: cover; border-radius: 6px; }
-  .composer-row { display: flex; gap: 8px; align-items: flex-end; }
-  .composer textarea {
-    flex: 1; resize: none; min-height: 40px; max-height: 120px;
-    padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 9px; outline: none;
-  }
-  .composer textarea:focus { border-color: var(--accent); }
-  .composer-hint { font-size: 11px; color: var(--text-muted); margin-top: 5px; display: flex; justify-content: space-between; }
-
-  .trace-pane {
-    background: var(--panel); border-left: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0;
-  }
-  .trace-scroll { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-  .code-box {
-    background: #0f172a; color: #e2e8f0; font-family: var(--mono); font-size: 11.5px;
-    padding: 9px 10px; border-radius: 8px; overflow-x: auto; white-space: pre-wrap;
-    word-break: break-word; max-height: 220px; overflow-y: auto;
-  }
-  .note-box {
-    background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px;
-    padding: 8px 10px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word;
-  }
-  .bubble-trace-item {
-    display: flex; align-items: flex-start; gap: 8px; font-size: 12px;
-    padding: 5px 8px; border-radius: 6px; background: var(--panel-alt); border: 1px solid var(--border);
-  }
-
-  /* Settings Grid */
-  .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; max-width: 1100px; }
-  .field-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-  .field-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-
-  /* Overlay & Modals */
-  .overlay {
-    position: fixed; inset: 0; background: rgba(15, 23, 42, .55);
-    backdrop-filter: blur(4px);
-    display: none; align-items: center; justify-content: center; z-index: 1000; padding: 16px;
-  }
-  .overlay.show { display: flex; }
-  .modal {
-    width: 100%; max-width: 400px; background: #fff; border-radius: 14px;
-    border: 1px solid var(--border); box-shadow: 0 20px 50px rgba(15,23,42,.24);
-    padding: 20px 22px; display: flex; flex-direction: column; gap: 14px;
-  }
-  .modal-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; }
-  .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
-
-  .toast {
-    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
-    background: #182230; color: #fff; padding: 8px 16px; border-radius: 999px;
-    font-size: 13px; z-index: 2000; opacity: 0; pointer-events: none; transition: opacity .2s;
-  }
-  .toast.show { opacity: 1; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>momo · 毛毛 控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
-<!-- Login Overlay -->
-<div id="loginOverlay" class="overlay">
-  <form id="loginForm" class="modal" style="max-width:360px;">
-    <div style="display:flex;align-items:center;gap:12px;">
-      <div class="avatar" style="width:40px;height:40px;font-size:17px;">毛</div>
-      <div>
-        <div style="font-size:16px;font-weight:700;" id="loginTitle">momo · 毛毛 控制台</div>
-        <div class="hint-text">请输入访问密码以进入管理台与对话</div>
-      </div>
-    </div>
-    <div class="field">
-      <label for="loginPassword">访问密码</label>
-      <input id="loginPassword" type="password" placeholder="输入密码..." autocomplete="current-password" required>
-      <div class="hint-text">默认密码配置在 <code>config.yaml</code> (<code>dashboard.password</code>)</div>
-      <div id="loginError" class="err-text" style="display:none;"></div>
-    </div>
-    <button type="submit" class="btn btn-primary btn-block">登录</button>
-  </form>
-</div>
-
-<!-- New Identity Modal -->
-<div id="idModal" class="overlay">
-  <form id="idForm" class="modal">
-    <div class="modal-title">
-      <span>新建 / 切换测试身份</span>
-      <button type="button" class="btn btn-sm" id="btnCloseID">关闭</button>
-    </div>
-    <div class="hint-text">输入未在通讯录里的账号 ID，可立即验证“陌生人自动建档 (<code>stranger_*.md</code>)”。</div>
-    <div class="field">
-      <label>WebChat 账号 ID（留空随机生成）</label>
-      <input id="newAccountInput" type="text" placeholder="例如: user_lisi 或 guest_999">
-    </div>
-    <div class="field">
-      <label>显示昵称（可选）</label>
-      <input id="newNameInput" type="text" placeholder="例如: 李四">
-    </div>
-    <div class="modal-footer">
-      <button type="button" class="btn" id="btnCancelID">取消</button>
-      <button type="submit" class="btn btn-primary">创建并切换</button>
-    </div>
-  </form>
-</div>
-
-<div class="shell">
-  <!-- Left Primary Navigation Rail -->
-  <nav class="rail">
-    <div class="rail-brand">
-      <div class="avatar">毛</div>
-      <div style="min-width:0;">
-        <div class="rail-title" id="railAgentName">毛毛</div>
-        <div class="rail-sub"><span id="sseDot" class="dot"></span><span id="sseText">连接中</span></div>
-      </div>
-    </div>
-
-    <div class="nav-list">
-      <button class="nav-btn active" data-nav="chat"><span>对话与透视</span><span class="nav-count" id="navChatCount">0</span></button>
-      <button class="nav-btn" data-nav="channels"><span>总览与渠道</span><span class="nav-count" id="navChanCount">0</span></button>
-      <button class="nav-btn" data-nav="plugins"><span>插件中心</span><span class="nav-count" id="navPlugCount">0</span></button>
-      <button class="nav-btn" data-nav="contacts"><span>通讯录与做梦</span><span class="nav-count" id="navContCount">0</span></button>
-      <button class="nav-btn" data-nav="settings"><span>系统设置</span></button>
-    </div>
-
-    <div class="rail-foot">
-      <div class="rail-status"><span id="apiDot" class="dot warn"></span><span id="apiStatusLabel">检查模型配置...</span></div>
-      <button class="rail-logout" id="btnLogout" style="display:none;" type="button">退出登录</button>
-    </div>
-  </nav>
-
-  <!-- Main Workspace -->
-  <div class="view-container">
-
-    <!-- VIEW 1: Chat & Trace -->
-    <section class="view active" id="view-chat">
-      <div class="chat-layout">
-        <aside class="sub-sidebar">
-          <div class="sub-header">
-            <span>会话列表</span>
-            <button class="btn btn-sm" id="btnNewIdentityChat" type="button">+ 身份</button>
-          </div>
-          <div class="sub-list" id="chatConvList"></div>
-        </aside>
-
-        <main class="chat-center">
-          <header class="chat-header">
-            <div style="min-width:0;">
-              <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;">
-                <span id="chatTitle">选择一个会话</span>
-                <span id="chatKindPill" class="pill blue">私聊</span>
-              </div>
-              <div class="mono hint-text" id="chatConvKey">-</div>
-            </div>
-            <div id="speakerBar" style="display:none;align-items:center;gap:6px;font-size:12px;">
-              <span class="hint-text">发言身份：</span>
-              <select id="speakerSelect" style="padding:5px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;"></select>
-            </div>
-          </header>
-
-          <div class="messages" id="messages">
-            <div class="empty-state">选择一个私聊或群聊，和毛毛聊两句吧。</div>
-          </div>
-
-          <div class="thinking-bar" id="thinkingBar">
-            <span class="dot ok"></span>
-            <span>毛毛正在阅读消息并思考...</span>
-          </div>
-
-          <div class="composer">
-            <div class="img-preview-wrap" id="imgPreviewWrap">
-              <img id="imgPreview" alt="preview">
-              <span style="flex:1;font-size:12px;color:var(--text-muted);">已附带图片（将作为多模态消息直传大模型）</span>
-              <button class="btn btn-sm" id="btnRemoveImg" type="button">移除</button>
-            </div>
-            <div class="composer-row">
-              <input type="file" id="imgInput" accept="image/*" style="display:none;">
-              <button class="btn" id="btnUploadImg" type="button">图片</button>
-              <textarea id="msgInput" rows="1" placeholder="发消息给毛毛...（Enter 发送，Shift+Enter 换行，支持粘贴图片）"></textarea>
-              <button class="btn btn-primary" id="btnSend" type="button">发送</button>
-            </div>
-            <div class="composer-hint">
-              <span id="debounceHint">防抖插件状态加载中...</span>
-              <span>WebChat 渠道 · 多模态看图</span>
-            </div>
-          </div>
-        </main>
-
-        <aside class="trace-pane">
-          <div class="sub-header">
-            <span>实时决策透视</span>
-            <button class="btn btn-sm btn-purple" id="btnQuickDream" type="button">立即做梦</button>
-          </div>
-          <div class="trace-scroll" id="traceList">
-            <div class="empty-state">发送消息后，这里将实时展示攒批合并数、命中的名片、插件链路、决策层 JSON 与回复气泡。</div>
-          </div>
-        </aside>
-      </div>
-    </section>
-
-    <!-- VIEW 2: Overview & Channels -->
-    <section class="view" id="view-channels">
-      <div class="page-scroll">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">总览与渠道注册表</h1>
-            <div class="page-sub">控制台与聊天渠道已彻底解耦，所有平台渠道通过统一 ChannelRegistry 挂载。</div>
-          </div>
-          <button class="btn" id="btnRefreshOverview" type="button">刷新状态</button>
-        </div>
-
-        <div class="kpi-grid" id="kpiGrid"></div>
-
+  <!-- Login Overlay -->
+  <div id="loginOverlay" class="overlay">
+    <form id="loginForm" class="modal" style="max-width:380px;">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <div class="avatar avatar-lg" id="loginAvatar">毛</div>
         <div>
-          <div style="font-weight:700;margin-bottom:10px;">已注册聊天渠道</div>
-          <div class="cards-grid" id="channelCards"></div>
+          <div style="font-size:16.5px;font-weight:700;" id="loginTitle">momo · 毛毛 控制台</div>
+          <div class="hint-text">请输入访问密码以进入启动器控制台</div>
         </div>
       </div>
-    </section>
+      <div class="field">
+        <label for="loginPassword">访问密码</label>
+        <input id="loginPassword" type="password" placeholder="输入密码..." autocomplete="current-password" required>
+        <div class="hint-text">密码配置于 <code>config.yaml</code> (<code>dashboard.password</code>)</div>
+        <div id="loginError" class="err-text" style="display:none;"></div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">登录控制台</button>
+    </form>
+  </div>
 
-    <!-- VIEW 3: Plugins Center -->
-    <section class="view" id="view-plugins">
-      <div class="page-scroll">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">插件中心（四插槽架构）</h1>
-            <div class="page-sub">内置插件支持在线开关与实时调参（原子写回 <code>config.yaml</code>）；外部插件放入 <code>plugins/</code> 重启即加载。</div>
+  <!-- New WebChat Test Identity Modal -->
+  <div id="idModal" class="overlay">
+    <form id="idForm" class="modal">
+      <div class="modal-title">
+        <span>新建 / 切换测试身份</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="idModal">关闭</button>
+      </div>
+      <div class="alert-box blue">
+        输入未在通讯录中的 WebChat 账号 ID，可立即验证“陌生人自动建档 (<code>stranger_*.md</code>)”与跨渠道识别流程。
+      </div>
+      <div class="field">
+        <label for="newAccountInput">WebChat 账号 ID（留空随机生成）</label>
+        <input id="newAccountInput" type="text" placeholder="例如: user_lisi 或 guest_999">
+      </div>
+      <div class="field">
+        <label for="newNameInput">显示昵称（可选）</label>
+        <input id="newNameInput" type="text" placeholder="例如: 李四">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close-modal="idModal">取消</button>
+        <button type="submit" class="btn btn-primary">创建并进入对话</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Channel Configuration Modal -->
+  <div id="channelConfigModal" class="overlay">
+    <form id="channelConfigForm" class="modal modal-lg">
+      <div class="modal-title">
+        <div>
+          <div id="chModalTitle">渠道配置</div>
+          <div class="hint-text" id="chModalSub">修改后原子写回 config.yaml 并热重启该渠道</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="channelConfigModal">关闭</button>
+      </div>
+      <div id="chModalBody" style="display:flex;flex-direction:column;gap:12px;"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close-modal="channelConfigModal">取消</button>
+        <button type="submit" class="btn btn-primary" id="chModalSaveBtn">保存并应用</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Create Person Modal -->
+  <div id="createPersonModal" class="overlay">
+    <form id="createPersonForm" class="modal">
+      <div class="modal-title">
+        <span>新建人物通讯录</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="createPersonModal">关闭</button>
+      </div>
+      <div class="field-row-2">
+        <div class="field">
+          <label for="cpName">名字 *</label>
+          <input id="cpName" type="text" placeholder="例如: 王五" required>
+        </div>
+        <div class="field">
+          <label for="cpId">档案 ID（可选）</label>
+          <input id="cpId" type="text" placeholder="留空自动生成，如 wangwu">
+        </div>
+      </div>
+      <div class="field-row-2">
+        <div class="field">
+          <label for="cpRelation">关系</label>
+          <input id="cpRelation" type="text" placeholder="例如: 朋友 / 大学室友 / 陌生人">
+        </div>
+        <div class="field">
+          <label for="cpAliases">外号（逗号分隔）</label>
+          <input id="cpAliases" type="text" placeholder="例如: 老王, 五哥">
+        </div>
+      </div>
+      <div class="field-row-2">
+        <div class="field">
+          <label for="cpChannel">初始绑定渠道（可选）</label>
+          <select id="cpChannel">
+            <option value="">暂不绑定</option>
+            <option value="webchat">webchat</option>
+            <option value="qq">qq</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cpAccount">平台账号 ID</label>
+          <input id="cpAccount" type="text" placeholder="如 user_wangwu 或 QQ openid">
+        </div>
+      </div>
+      <div class="field">
+        <label for="cpOwnerNotes">统筹者备注（仅人工可编辑）</label>
+        <textarea id="cpOwnerNotes" rows="3" placeholder="写下你想让毛毛牢记的注意事项..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close-modal="createPersonModal">取消</button>
+        <button type="submit" class="btn btn-primary">创建人物</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Create Group Modal -->
+  <div id="createGroupModal" class="overlay">
+    <form id="createGroupForm" class="modal">
+      <div class="modal-title">
+        <span>新建群聊通讯录</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="createGroupModal">关闭</button>
+      </div>
+      <div class="field-row-2">
+        <div class="field">
+          <label for="cgName">群聊名称 *</label>
+          <input id="cgName" type="text" placeholder="例如: 周末开黑群" required>
+        </div>
+        <div class="field">
+          <label for="cgId">档案 ID（可选）</label>
+          <input id="cgId" type="text" placeholder="留空自动生成，如 gaming_squad">
+        </div>
+      </div>
+      <div class="field-row-2">
+        <div class="field">
+          <label for="cgChannel">初始绑定渠道（可选）</label>
+          <select id="cgChannel">
+            <option value="">暂不绑定</option>
+            <option value="webchat">webchat</option>
+            <option value="qq">qq</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cgAccount">平台群 ID</label>
+          <input id="cgAccount" type="text" placeholder="如 group_gaming 或 QQ group_openid">
+        </div>
+      </div>
+      <div class="field">
+        <label for="cgOwnerNotes">群规与统筹者备注（仅人工可编辑）</label>
+        <textarea id="cgOwnerNotes" rows="3" placeholder="例如: 不要在群里泄露私聊秘密..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close-modal="createGroupModal">取消</button>
+        <button type="submit" class="btn btn-primary">创建群聊</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Merge Person Modal (Irreversible Warning) -->
+  <div id="mergePersonModal" class="overlay">
+    <form id="mergePersonForm" class="modal">
+      <div class="modal-title">
+        <span>合并通讯录位</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="mergePersonModal">关闭</button>
+      </div>
+      <div class="alert-box danger">
+        <strong>不可逆操作警告：</strong>合并后，被合并的通讯录位账号绑定、外号、备注、总体记忆、渠道记忆及私聊记录将全部合入当前档案，原通讯录位将被永久删除且不可拆分！
+      </div>
+      <div class="field">
+        <label>保留的目标档案 (target)</label>
+        <div class="note-box" id="mergeTargetLabel" style="font-weight:600;">-</div>
+      </div>
+      <div class="field">
+        <label for="mergeSourceSelect">选择要并入当前档案的来源人物 (source)</label>
+        <select id="mergeSourceSelect" required></select>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" data-close-modal="mergePersonModal">取消</button>
+        <button type="submit" class="btn btn-danger-solid" id="mergeConfirmBtn">确认永久合并</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div id="imageLightbox" class="overlay">
+    <img id="lightboxImg" class="lightbox-img" alt="预览大图">
+  </div>
+
+  <!-- Main Shell -->
+  <div class="shell">
+    <!-- Left Navigation Rail -->
+    <nav class="rail">
+      <div class="rail-brand">
+        <div class="avatar" id="railAvatar">毛</div>
+        <div class="rail-brand-text">
+          <div class="rail-title" id="railAgentName">毛毛 · momo</div>
+          <div class="rail-sub">
+            <span id="sseDot" class="dot"></span>
+            <span id="sseText">连接中</span>
           </div>
         </div>
-        <div class="cards-grid" id="pluginCards"></div>
       </div>
-    </section>
 
-    <!-- VIEW 4: Contacts & Dream -->
-    <section class="view" id="view-contacts">
-      <div class="contacts-layout">
-        <aside class="sub-sidebar">
-          <div class="sub-header">
-            <span>明文通讯录</span>
-            <button class="btn btn-sm" id="btnNewIdentityContacts" type="button">+ 身份</button>
-          </div>
-          <div class="sub-list" id="contactCardList"></div>
-        </aside>
+      <div class="nav-list">
+        <div class="nav-section-label">控制台</div>
 
-        <section class="editor-pane">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <button class="nav-btn active" data-nav="overview" type="button">
+          <span class="nav-btn-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            </svg>
+            <span>总览与渠道</span>
+          </span>
+          <span class="nav-count" id="navOverviewBadge">0/0</span>
+        </button>
+
+        <button class="nav-btn" data-nav="comm" type="button">
+          <span class="nav-btn-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span>通讯器</span>
+          </span>
+          <span class="nav-count" id="navCommBadge">0</span>
+        </button>
+
+        <button class="nav-btn" data-nav="plugins" type="button">
+          <span class="nav-btn-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v4"></path>
+              <path d="M12 18v4"></path>
+              <path d="M4.93 4.93l2.83 2.83"></path>
+              <path d="M16.24 16.24l2.83 2.83"></path>
+              <path d="M2 12h4"></path>
+              <path d="M18 12h4"></path>
+              <circle cx="12" cy="12" r="4"></circle>
+            </svg>
+            <span>插件中心</span>
+          </span>
+          <span class="nav-count" id="navPluginsBadge">0</span>
+        </button>
+
+        <button class="nav-btn" data-nav="settings" type="button">
+          <span class="nav-btn-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>系统设置</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="rail-foot">
+        <div class="rail-status" title="三层大脑默认 LLM 状态">
+          <span id="apiDot" class="dot warn"></span>
+          <span id="apiStatusLabel">检查模型配置...</span>
+        </div>
+        <button class="rail-logout" id="btnLogout" style="display:none;" type="button">退出登录</button>
+      </div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <div class="view-container">
+
+      <!-- MODULE 1: Overview & Channels -->
+      <section class="view active" id="view-overview">
+        <div class="page-scroll">
+          <div class="page-header">
             <div>
-              <div style="font-weight:700;" id="editorTitle">self.md</div>
-              <div class="mono hint-text" id="editorPath">-</div>
+              <h1 class="page-title">总览与渠道</h1>
+              <div class="page-sub">统一启动器控制台 · 所有平台渠道通过声明式 <code>ChannelRegistry</code> 挂载并共享明文通讯录与跨端记忆。</div>
             </div>
             <div style="display:flex;gap:8px;">
-              <button class="btn btn-sm" id="btnReloadCard" type="button">刷新</button>
-              <button class="btn btn-sm btn-primary" id="btnSaveCard" type="button">保存到磁盘 (热生效)</button>
+              <button class="btn" id="btnOverviewToContacts" type="button">管理通讯录</button>
+              <button class="btn" id="btnRefreshOverview" type="button">刷新状态</button>
             </div>
           </div>
-          <textarea id="cardEditor" class="card-editor" spellcheck="false"></textarea>
-          <div class="hint-text">提示：AI 做梦模式仅允许原子更新「长期记忆 / 群记忆与共同梗」区块，绝不修改 YAML Frontmatter 与「统筹者备注」。</div>
-        </section>
 
-        <aside class="dream-pane">
-          <div class="card">
-            <div class="card-head">
-              <span style="font-weight:700;">做梦模式（长记忆复盘）</span>
-              <span class="pill purple" id="dreamConfigPill">空闲 5 分钟</span>
-            </div>
-            <div class="field">
-              <label>选择复盘会话</label>
-              <select id="dreamConvSelect"></select>
-            </div>
-            <button class="btn btn-purple btn-block" id="btnDreamNow" type="button">立即做梦 (Dream Now)</button>
-          </div>
-          <div style="font-size:12.5px;font-weight:700;color:var(--text-muted);">梦境复盘时间线</div>
-          <div id="dreamLogsList" style="display:flex;flex-direction:column;gap:8px;"></div>
-        </aside>
-      </div>
-    </section>
+          <div class="kpi-grid" id="kpiGrid"></div>
 
-    <!-- VIEW 5: System Settings -->
-    <section class="view" id="view-settings">
-      <div class="page-scroll">
-        <div class="page-header">
           <div>
-            <h1 class="page-title">系统设置</h1>
-            <div class="page-sub">修改后立即热生效，并原子写回 <code>config.yaml</code>。</div>
+            <div class="section-bar">
+              <div class="section-title">
+                <span>已注册聊天渠道</span>
+                <span class="pill blue" id="channelCountPill">0 个渠道</span>
+              </div>
+              <div class="hint-text">各渠道根据自身声明的 UI 能力自动决定在通讯器中呈现为「可对话」或「只读旁观」</div>
+            </div>
+            <div class="cards-grid" id="channelCards"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE 2: Communicator (Chat + Contacts) -->
+      <section class="view" id="view-comm">
+        <div class="comm-topbar">
+          <div class="segmented" role="tablist">
+            <button class="seg-btn active" data-comm-tab="chat" type="button">对话</button>
+            <button class="seg-btn" data-comm-tab="contacts" type="button">通讯录</button>
+          </div>
+          <div class="hint-text" id="commTopSummary">通讯器 · 渠道会话与明文档案</div>
+        </div>
+
+        <!-- 2A: Communicator -> Chat -->
+        <div class="comm-panel active" id="comm-chat">
+          <div class="channel-tabs-bar" id="chatChannelTabs"></div>
+
+          <div class="chat-layout">
+            <!-- Left: Conversations -->
+            <aside class="sub-sidebar">
+              <div class="sub-header">
+                <span id="chatSidebarTitle">会话列表</span>
+                <button class="btn btn-sm" id="btnNewIdentityChat" type="button" style="display:none;">+ 身份</button>
+              </div>
+              <div class="sub-list" id="chatConvList"></div>
+            </aside>
+
+            <!-- Center: Message Stream -->
+            <main class="chat-center">
+              <header class="chat-header">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span id="chatTitle">选择一个会话</span>
+                    <span id="chatKindPill" class="pill blue" style="display:none;">私聊</span>
+                  </div>
+                  <div class="mono hint-text" id="chatConvKey">-</div>
+                </div>
+                <div class="chat-header-actions">
+                  <div id="speakerBar" style="display:none;align-items:center;gap:6px;font-size:12px;">
+                    <span class="hint-text">发言身份：</span>
+                    <select id="speakerSelect" style="padding:5px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;background:#fff;"></select>
+                  </div>
+                  <button class="btn btn-sm" id="btnJumpToContact" type="button" style="display:none;">查看通讯录名片</button>
+                </div>
+              </header>
+
+              <div class="messages" id="messages">
+                <div class="empty-state">请从左侧选择一个会话开始查看。</div>
+              </div>
+
+              <div class="thinking-bar" id="thinkingBar">
+                <span class="dot ok"></span>
+                <span id="thinkingText">毛毛正在阅读消息并思考...</span>
+              </div>
+
+              <!-- Writable Composer (shown ONLY when activeChannel.ui.allow_web_input === true) -->
+              <div class="composer" id="composerWrap" style="display:none;">
+                <div class="img-preview-wrap" id="imgPreviewWrap">
+                  <img id="imgPreview" alt="preview">
+                  <span style="flex:1;font-size:12px;color:var(--text-muted);">已附带图片（将作为多模态消息直传大模型）</span>
+                  <button class="btn btn-sm" id="btnRemoveImg" type="button">移除</button>
+                </div>
+                <div class="composer-row">
+                  <input type="file" id="imgInput" accept="image/*" style="display:none;">
+                  <button class="btn" id="btnUploadImg" type="button">图片</button>
+                  <textarea id="msgInput" rows="1" placeholder="发消息...（Enter 发送，Shift+Enter 换行，支持粘贴图片）"></textarea>
+                  <button class="btn btn-primary" id="btnSend" type="button">发送</button>
+                </div>
+                <div class="composer-hint">
+                  <span id="debounceHint">防抖插件状态加载中...</span>
+                  <span id="composerChannelLabel">WebChat 渠道</span>
+                </div>
+              </div>
+
+              <!-- Read-Only Spectator Banner (shown when activeChannel.ui.allow_web_input === false) -->
+              <div class="readonly-banner" id="readOnlyBanner">
+                <div class="readonly-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                </div>
+                <div>
+                  <div style="font-weight:600;color:var(--text);">只读旁观模式</div>
+                  <div class="hint-text" id="readOnlyHintText">当前渠道为只读旁观模式，不支持从网页发消息</div>
+                </div>
+              </div>
+            </main>
+
+            <!-- Right: Live Decision Trace -->
+            <aside class="trace-pane">
+              <div class="sub-header">
+                <span>实时决策透视</span>
+                <span class="pill" id="traceCountPill">0 条</span>
+              </div>
+              <div class="trace-scroll" id="traceList">
+                <div class="empty-state">发送或收到消息后，这里将实时展示攒批合并数、命中的名片、插件链路、决策层 JSON 与回复气泡。</div>
+              </div>
+            </aside>
           </div>
         </div>
 
-        <div class="settings-grid">
-          <form id="llmSettingsForm" class="card">
-            <div class="card-head">
-              <span class="card-title">三层大脑 LLM API 配置</span>
-              <span class="pill" id="settingsKeyPill">检查中</span>
+        <!-- 2B: Communicator -> Contacts (2-Column Master-Detail) -->
+        <div class="comm-panel" id="comm-contacts">
+          <div class="contacts-layout">
+            <!-- Left: Contact Directory -->
+            <aside class="sub-sidebar">
+              <div class="sub-header">
+                <span>明文通讯录</span>
+                <div style="display:flex;gap:5px;">
+                  <button class="btn btn-xs" id="btnOpenCreatePerson" type="button">+ 人物</button>
+                  <button class="btn btn-xs" id="btnOpenCreateGroup" type="button">+ 群聊</button>
+                </div>
+              </div>
+              <div class="contact-search-wrap">
+                <input id="contactSearchInput" type="text" placeholder="搜索姓名、外号、关系、ID 或账号...">
+              </div>
+              <div class="sub-list" id="contactList"></div>
+            </aside>
+
+            <!-- Right: Contact Detail & Relation Control -->
+            <section class="contact-detail-pane">
+              <div class="detail-header">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;font-size:15.5px;display:flex;align-items:center;gap:8px;">
+                    <span id="contactDetailTitle">self.md</span>
+                    <span class="pill blue" id="contactDetailKindPill">自我设定</span>
+                  </div>
+                  <div class="mono hint-text" id="contactDetailPath">-</div>
+                </div>
+                <div class="segmented" id="contactModeToggle" style="display:none;">
+                  <button class="seg-btn active" data-contact-mode="visual" type="button">可视化管理</button>
+                  <button class="seg-btn" data-contact-mode="markdown" type="button">Markdown 源码</button>
+                </div>
+              </div>
+
+              <!-- Visual Management View (Person / Group) -->
+              <div class="detail-scroll" id="contactVisualBody" style="display:none;"></div>
+
+              <!-- Raw Markdown View (self.md / Person / Group) -->
+              <div class="md-editor-wrap" id="contactMarkdownBody">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div class="hint-text" id="mdEditorHint">直接编辑明文 Markdown 文件，保存后立即热生效。</div>
+                  <div style="display:flex;gap:8px;">
+                    <button class="btn btn-sm" id="btnReloadCard" type="button">重新读取</button>
+                    <button class="btn btn-sm btn-primary" id="btnSaveCard" type="button">保存到磁盘 (热生效)</button>
+                  </div>
+                </div>
+                <textarea id="cardEditor" class="card-editor" spellcheck="false"></textarea>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE 3: Plugins Center (List + Dedicated Detail Subpage) -->
+      <section class="view" id="view-plugins">
+        <!-- 3A: Plugins List Overview -->
+        <div class="plugin-subview active" id="plugins-list-view">
+          <div class="page-scroll">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">插件中心</h1>
+                <div class="page-sub">统一管理内置插件与外部子进程插件；点击任意插件卡片进入专属设置与运行面板。</div>
+              </div>
+              <div class="segmented" id="pluginFilterBar">
+                <button class="seg-btn active" data-plugin-filter="all" type="button">全部</button>
+                <button class="seg-btn" data-plugin-filter="builtin" type="button">内置插件</button>
+                <button class="seg-btn" data-plugin-filter="external" type="button">外部插件</button>
+              </div>
             </div>
-            <div class="field">
-              <label>默认 Base URL（OpenAI 兼容接口）</label>
-              <input id="setBaseURL" type="text" required>
+            <div class="cards-grid" id="pluginCards"></div>
+          </div>
+        </div>
+
+        <!-- 3B: Single Plugin Detail Subpage -->
+        <div class="plugin-subview" id="plugin-detail-view">
+          <div class="breadcrumb-bar">
+            <div class="breadcrumb-left">
+              <button class="btn btn-sm" id="btnBackToPlugins" type="button">← 返回插件中心</button>
+              <span style="color:var(--border-strong);">/</span>
+              <span style="font-weight:700;font-size:16px;" id="pluginDetailName">-</span>
+              <span class="mono hint-text" id="pluginDetailVersion"></span>
+              <span class="pill" id="pluginDetailKindPill"></span>
+              <span class="pill" id="pluginDetailStatusPill"></span>
             </div>
-            <div class="field-row-2">
-              <div class="field">
-                <label>默认模型 (default.model)</label>
-                <input id="setModel" type="text" required>
-              </div>
-              <div class="field">
-                <label>请求超时 (秒)</label>
-                <input id="setTimeout" type="number" min="5" max="300">
-              </div>
-            </div>
-            <div class="field">
-              <label>API Key <span class="hint-text" id="setKeyHint"></span></label>
-              <input id="setAPIKey" type="password" placeholder="留空表示保持当前密钥不变">
-            </div>
-            <div class="field-row-3">
-              <div class="field">
-                <label>Planner 模型覆盖</label>
-                <input id="setPlannerModel" type="text" placeholder="留空沿用默认">
-              </div>
-              <div class="field">
-                <label>Replyer 模型覆盖</label>
-                <input id="setReplyerModel" type="text" placeholder="留空沿用默认">
-              </div>
-              <div class="field">
-                <label>Memory 模型覆盖</label>
-                <input id="setMemoryModel" type="text" placeholder="留空沿用默认">
-              </div>
-            </div>
-            <div class="field-row-3">
-              <div class="field">
-                <label>Planner 温度</label>
-                <input id="setPlannerTemp" type="number" step="0.05" min="0" max="2">
-              </div>
-              <div class="field">
-                <label>Replyer 温度</label>
-                <input id="setReplyerTemp" type="number" step="0.05" min="0" max="2">
-              </div>
-              <div class="field">
-                <label>Memory 温度</label>
-                <input id="setMemoryTemp" type="number" step="0.05" min="0" max="2">
-              </div>
-            </div>
+            <div id="pluginDetailHeaderActions" style="display:flex;align-items:center;gap:10px;"></div>
+          </div>
+          <div class="page-scroll" id="pluginDetailContent"></div>
+        </div>
+      </section>
+
+      <!-- MODULE 4: System Settings -->
+      <section class="view" id="view-settings">
+        <div class="page-scroll">
+          <div class="page-header">
             <div>
-              <button type="submit" class="btn btn-primary">保存 LLM 配置</button>
+              <h1 class="page-title">系统设置</h1>
+              <div class="page-sub">配置三层大脑 LLM API 与查看运行环境；修改后立即热生效并原子写回 <code>config.yaml</code>。</div>
             </div>
-          </form>
+          </div>
 
-          <form id="dreamSettingsForm" class="card">
-            <div class="card-head">
-              <span class="card-title">做梦模式参数</span>
-              <span class="pill purple">长记忆层</span>
+          <div class="settings-grid">
+            <form id="llmSettingsForm" class="card">
+              <div class="card-head">
+                <span class="card-title">三层大脑 LLM API 配置</span>
+                <span class="pill" id="settingsKeyPill">检查中</span>
+              </div>
+              <div class="field">
+                <label for="setBaseURL">默认 Base URL（OpenAI 兼容接口）</label>
+                <input id="setBaseURL" type="text" required>
+              </div>
+              <div class="field-row-2">
+                <div class="field">
+                  <label for="setModel">默认模型 (default.model)</label>
+                  <input id="setModel" type="text" required>
+                </div>
+                <div class="field">
+                  <label for="setTimeout">请求超时 (秒)</label>
+                  <input id="setTimeout" type="number" min="5" max="300">
+                </div>
+              </div>
+              <div class="field">
+                <label for="setAPIKey">
+                  <span>API Key</span>
+                  <span class="hint-text" id="setKeyHint"></span>
+                </label>
+                <input id="setAPIKey" type="password" placeholder="留空表示保持当前密钥不变">
+              </div>
+              <div class="field-row-3">
+                <div class="field">
+                  <label for="setPlannerModel">Planner 模型覆盖</label>
+                  <input id="setPlannerModel" type="text" placeholder="留空沿用默认">
+                </div>
+                <div class="field">
+                  <label for="setReplyerModel">Replyer 模型覆盖</label>
+                  <input id="setReplyerModel" type="text" placeholder="留空沿用默认">
+                </div>
+                <div class="field">
+                  <label for="setMemoryModel">Memory 模型覆盖</label>
+                  <input id="setMemoryModel" type="text" placeholder="留空沿用默认">
+                </div>
+              </div>
+              <div class="field-row-3">
+                <div class="field">
+                  <label for="setPlannerTemp">Planner 温度</label>
+                  <input id="setPlannerTemp" type="number" step="0.05" min="0" max="2">
+                </div>
+                <div class="field">
+                  <label for="setReplyerTemp">Replyer 温度</label>
+                  <input id="setReplyerTemp" type="number" step="0.05" min="0" max="2">
+                </div>
+                <div class="field">
+                  <label for="setMemoryTemp">Memory 温度</label>
+                  <input id="setMemoryTemp" type="number" step="0.05" min="0" max="2">
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;padding-top:4px;">
+                <button type="submit" class="btn btn-primary">保存 LLM 配置</button>
+              </div>
+            </form>
+
+            <div class="card" id="envInfoCard">
+              <div class="card-head">
+                <span class="card-title">运行环境概览</span>
+                <span class="pill blue">只读</span>
+              </div>
+              <div class="env-table" id="envInfoRows"></div>
+              <div class="alert-box">
+                长记忆「做梦模式」已归入 <strong>插件中心 → dream_memory</strong> 独立管理，包含自动复盘参数、手动触发与梦境时间线。
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="btnSettingsEditSelf" type="button">编辑 self.md 自我人设 →</button>
+                <button class="btn btn-sm" id="btnSettingsOpenDream" type="button">前往做梦插件设置 →</button>
+              </div>
             </div>
-            <div class="field">
-              <label>会话安静触发分钟数 (idle_minutes)</label>
-              <input id="setIdleMins" type="number" min="1" max="1440" required>
-            </div>
-            <div class="field">
-              <label>最少新增对话条数门槛 (min_new_messages)</label>
-              <input id="setMinMsgs" type="number" min="1" max="200" required>
-            </div>
-            <div class="field">
-              <label>每日深度做梦时间 (deep_dream_cron，如 0 4 * * *)</label>
-              <input id="setDeepCron" type="text" placeholder="留空关闭">
-            </div>
-            <div class="hint-text">手动点击「立即做梦」会忽略最少条数门槛，只要有新增消息即可复盘。</div>
-            <div>
-              <button type="submit" class="btn btn-purple">保存做梦配置</button>
-            </div>
-          </form>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-  </div>
-</div>
-
-<div id="toast" class="toast"></div>
-
-<script>
-const state = {
-  agentName: '毛毛',
-  authRequired: false,
-  activeView: 'chat',
-  channels: [],
-  plugins: [],
-  builtinPluginConfig: null,
-  conversations: [],
-  people: [],
-  groups: [],
-  traces: [],
-  dreamLogs: [],
-  llmSettings: null,
-  dreamSettings: null,
-  activeConvKey: '',
-  messagesByConv: {},
-  pendingImageDataURL: '',
-  currentCard: { kind: 'self', id: 'self', title: 'self.md (毛毛人设)' },
-  sse: null,
-  groupSpeakerAccount: 'user_zhangsan',
-  groupSpeakerName: '张三',
-};
-
-const $ = (id) => document.getElementById(id);
-
-function showToast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('show'), 2600);
-}
-
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  });
-  if (res.status === 401 && url !== '/api/login') {
-    showLoginOverlay();
-    throw new Error('unauthorized');
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-  return data;
-}
-
-function showLoginOverlay() {
-  if (state.sse) { state.sse.close(); state.sse = null; }
-  $('loginOverlay').classList.add('show');
-  setTimeout(() => $('loginPassword').focus(), 50);
-}
-
-function hideLoginOverlay() {
-  $('loginOverlay').classList.remove('show');
-  $('loginError').style.display = 'none';
-  $('loginPassword').value = '';
-}
-
-function switchView(name) {
-  state.activeView = name;
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
-}
-
-async function checkAuthAndBoot() {
-  try {
-    const st = await api('/api/auth/status');
-    state.authRequired = !!st.auth_required;
-    if (st.agent_name) {
-      state.agentName = st.agent_name;
-      $('loginTitle').textContent = `momo · ${st.agent_name} 控制台`;
-    }
-    $('btnLogout').style.display = state.authRequired ? '' : 'none';
-    if (st.auth_required && !st.authenticated) {
-      showLoginOverlay();
-      return;
-    }
-    hideLoginOverlay();
-    await loadState();
-    connectSSE();
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-async function loadState(preserveSelection = false) {
-  const data = await api('/api/state');
-  state.agentName = data.agent_name || '毛毛';
-  state.authRequired = !!data.auth_required;
-  state.channels = data.channels || [];
-  state.plugins = data.plugins || [];
-  state.builtinPluginConfig = data.builtin_plugin_config || null;
-  state.conversations = data.conversations || [];
-  state.people = data.people || [];
-  state.groups = data.groups || [];
-  state.traces = (data.traces || []).slice().reverse();
-  state.dreamLogs = (data.dream_logs || []).slice().reverse();
-  state.llmSettings = data.llm_settings || null;
-  state.dreamSettings = data.dream_settings || null;
-
-  $('railAgentName').textContent = `${state.agentName} · momo`;
-  $('btnLogout').style.display = state.authRequired ? '' : 'none';
-  $('navChatCount').textContent = state.conversations.length;
-  $('navChanCount').textContent = state.channels.filter(c => c.status === 'online').length + '/' + state.channels.length;
-  $('navPlugCount').textContent = state.plugins.filter(p => p.status === 'running').length;
-  $('navContCount').textContent = state.people.length + state.groups.length;
-
-  renderAPIStatus();
-  renderOverviewAndChannels();
-  renderPluginsCenter();
-  renderContactsAndDream();
-  renderSettings();
-  renderChatSidebar();
-  renderSpeakerOptions();
-  renderTraces();
-  renderDebounceHint();
-
-  if (!preserveSelection || !state.activeConvKey || !state.conversations.find(c => c.conv_key === state.activeConvKey)) {
-    const first = state.conversations[0];
-    if (first) await selectConversation(first.conv_key);
-  } else {
-    updateChatHeader();
-  }
-  await loadCard(state.currentCard.kind, state.currentCard.id, state.currentCard.title);
-}
-
-function renderAPIStatus() {
-  const ok = !!(state.llmSettings && state.llmSettings.api_key_configured);
-  $('apiDot').className = ok ? 'dot ok' : 'dot warn';
-  $('apiStatusLabel').textContent = ok ? `模型: ${state.llmSettings.model}` : '未配置 API Key';
-}
-
-function renderDebounceHint() {
-  const db = state.builtinPluginConfig && state.builtinPluginConfig.debounce;
-  if (!db || !db.enabled || db.wait_ms <= 0) {
-    $('debounceHint').textContent = '防抖插件已关闭 · 每条消息立即进入思考（可在插件中心开启）';
-  } else {
-    $('debounceHint').textContent = `防抖插件运行中 (${db.wait_ms}ms) · 连发多条扣留合并，新消息可打断未发完气泡`;
-  }
-}
-
-// VIEW 2: Overview & Channels
-function renderOverviewAndChannels() {
-  const onlineCh = state.channels.filter(c => c.status === 'online').length;
-  const activePl = state.plugins.filter(p => p.status === 'running').length;
-  const completedDreams = state.dreamLogs.filter(d => !d.skipped && !d.error).length;
-
-  $('kpiGrid').innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">在线渠道</div><div class="kpi-val">${onlineCh} <span class="hint-text">/ ${state.channels.length}</span></div></div>
-    <div class="kpi-card"><div class="kpi-label">运行中插件</div><div class="kpi-val">${activePl} <span class="hint-text">/ ${state.plugins.length}</span></div></div>
-    <div class="kpi-card"><div class="kpi-label">通讯录档案</div><div class="kpi-val">${state.people.length} 人 · ${state.groups.length} 群</div></div>
-    <div class="kpi-card"><div class="kpi-label">累计做梦复盘</div><div class="kpi-val">${completedDreams}</div></div>
-  `;
-
-  const statusMap = {
-    online: ['在线', 'ok'],
-    connecting: ['连接中', 'blue'],
-    disabled: ['未启用', ''],
-    planned: ['待接入', 'purple'],
-    unconfigured: ['缺少凭证', 'warn'],
-    stopped: ['已停止', 'warn'],
-    error: ['异常', 'err'],
-  };
-
-  $('channelCards').innerHTML = state.channels.map(ch => {
-    const [stLabel, stCls] = statusMap[ch.status] || [ch.status, ''];
-    const caps = Object.entries(ch.capabilities || {}).filter(([, v]) => v).map(([k]) => `<span class="pill blue">${esc(k)}</span>`).join('');
-    const actionBtn = ch.name === 'webchat' && ch.status === 'online'
-      ? `<button class="btn btn-sm btn-primary" onclick="switchView('chat')">进入 WebChat 对话</button>`
-      : `<span class="hint-text">在 config.yaml → channels.${esc(ch.name)} 配置</span>`;
-    return `
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">${esc(ch.display_name)} <span class="mono hint-text">(${esc(ch.name)})</span></div>
-          <span class="pill ${stCls}">${esc(stLabel)}</span>
-        </div>
-        <div class="hint-text">${esc(ch.description)}</div>
-        <div class="kv-row">${caps}</div>
-        <div style="margin-top:auto;padding-top:6px;display:flex;justify-content:space-between;align-items:center;">
-          <span class="pill">${esc(ch.kind)}</span>
-          ${actionBtn}
-        </div>
-      </div>
-    `;
-  }).join('') + `
-    <div class="card" style="border-style:dashed;background:var(--panel-alt);">
-      <div class="card-head">
-        <div class="card-title">扩展更多渠道</div>
-        <span class="pill">ChannelRegistry</span>
-      </div>
-      <div class="hint-text">实现 <code>comm.Channel</code> 接口并注册到启动器，即可接入微信、Telegram、飞书、Discord 等任意平台，并自动共享同一套明文通讯录与跨端记忆。</div>
     </div>
-  `;
-}
+  </div>
 
-// VIEW 3: Plugins Center
-function renderPluginsCenter() {
-  const el = $('pluginCards');
-  el.innerHTML = state.plugins.map(p => {
-    const isBuiltin = p.kind === 'builtin';
-    const stCls = p.status === 'running' ? 'ok' : (p.status === 'disabled' ? '' : 'warn');
-    const hooksHTML = (p.hooks || []).map(h => `<span class="pill blue">${esc(h)}</span>`).join('');
-    const toolsHTML = (p.tools || []).map(t => `<span class="pill purple">tool: ${esc(t.name)}</span>`).join('');
-
-    let controlsHTML = '';
-    if (isBuiltin) {
-      const cfg = p.config || {};
-      let paramFields = '';
-      if (p.name === 'debounce') {
-        paramFields = `
-          <div class="field" style="width:140px;">
-            <label>防抖等待 (ms)</label>
-            <input type="number" min="0" max="30000" step="100" id="pl_debounce_wait" value="${cfg.wait_ms ?? 4500}">
-          </div>`;
-      } else if (p.name === 'memory_inject') {
-        paramFields = `
-          <div class="field" style="width:140px;">
-            <label>注入最近消息数</label>
-            <input type="number" min="1" max="100" id="pl_mem_recent" value="${cfg.recent_messages ?? 20}">
-          </div>`;
-      } else if (p.name === 'human_split') {
-        paramFields = `
-          <div class="field" style="width:110px;">
-            <label>最小停顿(ms)</label>
-            <input type="number" min="0" max="5000" step="50" id="pl_split_min" value="${cfg.min_delay_ms ?? 400}">
-          </div>
-          <div class="field" style="width:110px;">
-            <label>最大停顿(ms)</label>
-            <input type="number" min="0" max="10000" step="50" id="pl_split_max" value="${cfg.max_delay_ms ?? 1500}">
-          </div>`;
-      }
-      controlsHTML = `
-        <div class="param-row">
-          <label class="switch">
-            <input type="checkbox" id="pl_en_${esc(p.name)}" ${p.enabled ? 'checked' : ''} onchange="saveBuiltinPlugin('${esc(p.name)}')">
-            <span>${p.enabled ? '已启用' : '已停用'}</span>
-          </label>
-          ${paramFields}
-          ${paramFields ? `<button class="btn btn-sm btn-primary" type="button" onclick="saveBuiltinPlugin('${esc(p.name)}')">应用并保存</button>` : ''}
-        </div>
-      `;
-    } else {
-      controlsHTML = `<div class="param-row"><span class="hint-text">外部子进程插件：目录位于 <code>plugins/${esc(p.name)}/</code>，支持 stdio JSON-RPC 2.0 双向通信。</span></div>`;
-    }
-
-    return `
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">${esc(p.name)} <span class="pill ${isBuiltin ? 'blue' : 'purple'}">${isBuiltin ? '内置' : '外部子进程'}</span></div>
-          <span class="pill ${stCls}">${esc(p.status)}</span>
-        </div>
-        <div class="hint-text">${esc(p.description || '')}</div>
-        <div class="kv-row">${hooksHTML}${toolsHTML}</div>
-        ${controlsHTML}
-      </div>
-    `;
-  }).join('');
-}
-
-async function saveBuiltinPlugin(name) {
-  const payload = {
-    name,
-    enabled: $('pl_en_' + name).checked,
-  };
-  if (name === 'debounce') {
-    payload.wait_ms = parseInt($('pl_debounce_wait').value, 10) || 0;
-  } else if (name === 'memory_inject') {
-    payload.recent_messages = parseInt($('pl_mem_recent').value, 10) || 20;
-  } else if (name === 'human_split') {
-    payload.min_delay_ms = parseInt($('pl_split_min').value, 10) || 0;
-    payload.max_delay_ms = parseInt($('pl_split_max').value, 10) || 0;
-  }
-  try {
-    const res = await api('/api/plugins/builtin', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    state.plugins = res.plugins || state.plugins;
-    state.builtinPluginConfig = res.builtin_config || state.builtinPluginConfig;
-    $('navPlugCount').textContent = state.plugins.filter(p => p.status === 'running').length;
-    renderPluginsCenter();
-    renderDebounceHint();
-    showToast(`插件 ${name} 配置已热更新并保存到 config.yaml`);
-  } catch (e) {
-    showToast('更新插件失败: ' + e.message);
-  }
-}
-
-// VIEW 4: Contacts & Dream
-function renderContactsAndDream() {
-  const list = $('contactCardList');
-  const items = [
-    { kind: 'self', id: 'self', title: 'self.md · 毛毛人设', sub: '自我设定 / 底线 / 近期日记', accounts: null },
-  ];
-  for (const p of state.people) {
-    items.push({ kind: 'person', id: p.id, title: `${p.name} (${p.id}.md)`, sub: p.relation || '人物名片', accounts: p.accounts || {} });
-  }
-  for (const g of state.groups) {
-    items.push({ kind: 'group', id: g.id, title: `群 · ${g.name} (${g.id}.md)`, sub: '群聊名片', accounts: g.accounts || {} });
-  }
-
-  list.innerHTML = items.map(it => {
-    const active = state.currentCard.kind === it.kind && state.currentCard.id === it.id ? 'active' : '';
-    const accHTML = it.accounts
-      ? `<div class="kv-row">${Object.entries(it.accounts).map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join('')}</div>`
-      : '';
-    return `
-      <div class="list-item ${active}" data-kind="${esc(it.kind)}" data-id="${esc(it.id)}" data-title="${esc(it.title)}">
-        <div style="font-weight:600;font-size:13px;">${esc(it.title)}</div>
-        <div class="hint-text" style="font-size:11px;">${esc(it.sub)}</div>
-        ${accHTML}
-      </div>
-    `;
-  }).join('');
-
-  list.querySelectorAll('.list-item').forEach(node => {
-    node.addEventListener('click', () => loadCard(node.dataset.kind, node.dataset.id, node.dataset.title));
-  });
-
-  // Dream select & logs
-  const sel = $('dreamConvSelect');
-  const prev = sel.value;
-  sel.innerHTML = state.conversations.map(c => `<option value="${esc(c.conv_key)}">${esc(c.title)} (${esc(c.conv_key)})</option>`).join('');
-  if (prev && state.conversations.some(c => c.conv_key === prev)) sel.value = prev;
-  else if (state.activeConvKey) sel.value = state.activeConvKey;
-
-  if (state.dreamSettings) {
-    $('dreamConfigPill').textContent = `空闲 ${state.dreamSettings.idle_minutes}m · ≥${state.dreamSettings.min_new_messages}条`;
-  }
-
-  const logsEl = $('dreamLogsList');
-  if (!state.dreamLogs.length) {
-    logsEl.innerHTML = '<div class="hint-text">暂无梦境日志。聊几句后点击「立即做梦」或等待空闲自动复盘。</div>';
-  } else {
-    logsEl.innerHTML = state.dreamLogs.map(d => {
-      const ts = d.timestamp ? new Date(d.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-      const cls = d.error ? 'err' : (d.skipped ? 'warn' : 'ok');
-      const txt = d.error ? '失败' : (d.skipped ? '跳过' : '已更新记忆');
-      const files = (d.updated_files || []).map(f => `<div class="mono hint-text">• ${esc(f)}</div>`).join('');
-      return `
-        <div class="card" style="padding:10px 12px;gap:6px;">
-          <div class="card-head">
-            <div class="kv-row">
-              <span class="pill ${cls}">${esc(txt)}</span>
-              <span class="pill purple">${esc(d.reason || 'nap')}</span>
-              <span class="mono">${esc(d.conv_key)}</span>
-            </div>
-            <span class="hint-text">${esc(ts)}</span>
-          </div>
-          <div class="note-box">${esc(d.summary || d.skip_reason || d.error || '')}</div>
-          ${files}
-        </div>
-      `;
-    }).join('');
-  }
-}
-
-async function loadCard(kind, id, title) {
-  try {
-    const data = await api(`/api/cards?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`);
-    state.currentCard = { kind, id, title: title || `${kind}:${id}` };
-    $('editorTitle').textContent = state.currentCard.title;
-    $('editorPath').textContent = data.path || `${kind}:${id}`;
-    $('cardEditor').value = data.content || '';
-    renderContactsAndDream();
-  } catch (e) {
-    console.warn('loadCard error:', e);
-  }
-}
-
-async function saveCurrentCard() {
-  try {
-    await api('/api/cards', {
-      method: 'PUT',
-      body: JSON.stringify({
-        kind: state.currentCard.kind,
-        id: state.currentCard.id,
-        content: $('cardEditor').value,
-      }),
-    });
-    showToast('明文名片已原子保存，立即热生效');
-    await loadState(true);
-  } catch (e) {
-    showToast('保存失败: ' + e.message);
-  }
-}
-
-async function triggerDream(convKey) {
-  if (!convKey) return;
-  showToast(`正在为 ${convKey} 执行做梦复盘...`);
-  try {
-    const res = await api('/api/dream', {
-      method: 'POST',
-      body: JSON.stringify({ conv_key: convKey, force: true }),
-    });
-    const rep = res.report || {};
-    showToast(rep.summary || rep.skip_reason || '做梦完成');
-    await loadState(true);
-  } catch (e) {
-    showToast('做梦失败: ' + e.message);
-  }
-}
-
-// VIEW 1: Chat & Trace
-function renderChatSidebar() {
-  const el = $('chatConvList');
-  el.innerHTML = state.conversations.map(c => {
-    const active = c.conv_key === state.activeConvKey ? 'active' : '';
-    const icon = c.kind === 'group' ? '群' : (c.title || '?').slice(0, 1);
-    return `
-      <div class="conv-item ${active}" data-conv="${esc(c.conv_key)}">
-        <div class="conv-badge">${esc(icon)}</div>
-        <div style="min-width:0;flex:1;">
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.title)}</div>
-          <div class="hint-text" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.subtitle || c.conv_key)}</div>
-        </div>
-      </div>
-    `;
-  }).join('');
-  el.querySelectorAll('.conv-item').forEach(n => n.addEventListener('click', () => selectConversation(n.dataset.conv)));
-}
-
-function renderSpeakerOptions() {
-  const sel = $('speakerSelect');
-  const opts = [];
-  const seen = new Set();
-  for (const p of state.people) {
-    const acc = (p.accounts && (p.accounts.webchat || p.accounts.webui)) || ('user_' + p.id);
-    seen.add(acc);
-    opts.push({ acc, name: p.name, label: `${p.name} (${acc})` });
-  }
-  if (!seen.has('user_lisi')) {
-    opts.push({ acc: 'user_lisi', name: '李四', label: '李四 (未建档·触发陌生人)' });
-  }
-  opts.push({ acc: '__new_stranger__', name: '随机路人', label: '+ 随机新陌生人...' });
-
-  sel.innerHTML = opts.map(o => `<option value="${esc(o.acc)}" data-name="${esc(o.name)}">${esc(o.label)}</option>`).join('');
-  if (opts.some(o => o.acc === state.groupSpeakerAccount)) sel.value = state.groupSpeakerAccount;
-  else if (opts.length) {
-    state.groupSpeakerAccount = opts[0].acc;
-    state.groupSpeakerName = opts[0].name;
-    sel.value = opts[0].acc;
-  }
-}
-
-async function selectConversation(convKey) {
-  state.activeConvKey = convKey;
-  renderChatSidebar();
-  updateChatHeader();
-  if ($('dreamConvSelect')) $('dreamConvSelect').value = convKey;
-  const data = await api('/api/messages?conv_key=' + encodeURIComponent(convKey));
-  state.messagesByConv[convKey] = data.messages || [];
-  renderMessages();
-  renderTraces();
-}
-
-function getActiveConv() {
-  return state.conversations.find(c => c.conv_key === state.activeConvKey);
-}
-
-function updateChatHeader() {
-  const conv = getActiveConv();
-  if (!conv) return;
-  $('chatTitle').textContent = conv.title;
-  $('chatConvKey').textContent = conv.conv_key;
-  $('chatKindPill').textContent = conv.kind === 'group' ? '群聊' : '私聊';
-  $('chatKindPill').className = conv.kind === 'group' ? 'pill purple' : 'pill blue';
-  $('speakerBar').style.display = conv.kind === 'group' ? 'flex' : 'none';
-}
-
-function renderMessages() {
-  const box = $('messages');
-  const msgs = state.messagesByConv[state.activeConvKey] || [];
-  if (!msgs.length) {
-    box.innerHTML = '<div class="empty-state">还没有聊天记录，发一句话试试吧。</div>';
-    return;
-  }
-  box.innerHTML = msgs.map(m => {
-    const cls = m.is_self ? 'self' : 'user';
-    const who = m.is_self ? state.agentName : (m.sender_name || m.sender_id);
-    const ts = m.timestamp ? new Date(m.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-    const chTag = m.channel ? `<span style="opacity:.7;">[${esc(m.channel)}]</span>` : '';
-    const segHTML = (m.segments || []).map(seg => {
-      if (seg.type === 'text') return `<div>${esc(seg.text)}</div>`;
-      if (seg.type === 'image' || seg.type === 'sticker') {
-        const src = seg.url || seg.path || '';
-        return src ? `<img src="${esc(src)}" alt="${esc(seg.type)}" onclick="window.open(this.src,'_blank')">` : `<div>[${esc(seg.type)}]</div>`;
-      }
-      if (seg.type === 'video') return `<div>[收到一段视频]</div>`;
-      return `<div>${esc(seg.text || '[' + seg.type + ']')}</div>`;
-    }).join('');
-    return `
-      <div class="msg-row ${cls}">
-        <div class="msg-head"><strong>${esc(who)}</strong>${chTag}<span>${esc(ts)}</span></div>
-        <div class="bubble">${segHTML}</div>
-      </div>
-    `;
-  }).join('');
-  box.scrollTop = box.scrollHeight;
-}
-
-function appendMessageLive(msg) {
-  if (!state.messagesByConv[msg.conv_key]) state.messagesByConv[msg.conv_key] = [];
-  const list = state.messagesByConv[msg.conv_key];
-  if (list.some(x => x.id === msg.id)) return;
-  list.push(msg);
-  if (msg.conv_key === state.activeConvKey) renderMessages();
-}
-
-function renderTraces() {
-  const el = $('traceList');
-  const traces = state.traces.filter(t => !state.activeConvKey || t.conv_key === state.activeConvKey);
-  $('thinkingBar').classList.toggle('show', !!traces.find(t => t.status === 'thinking'));
-
-  if (!traces.length) {
-    el.innerHTML = '<div class="empty-state">当前会话暂无决策轨迹。发条消息看看毛毛是怎么想的吧。</div>';
-    return;
-  }
-
-  const statusMap = {
-    thinking: ['思考中', 'blue'],
-    replied: ['已回复', 'ok'],
-    ignored: ['潜水未回', 'warn'],
-    interrupted: ['被打断', 'purple'],
-    dropped: ['已过滤', 'warn'],
-    error: ['出错', 'err'],
-  };
-
-  el.innerHTML = traces.slice(0, 12).map(t => {
-    const [stLabel, stCls] = statusMap[t.status] || [t.status, ''];
-    const ts = t.timestamp ? new Date(t.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-
-    const badges = [];
-    if (t.incoming_count > 1) badges.push(`<span class="pill ok">合并 ${t.incoming_count} 条</span>`);
-    if (t.person) badges.push(`<span class="pill blue">人物: ${esc(t.person.name)}</span>`);
-    if (t.stranger_created) badges.push(`<span class="pill purple">新陌生人建档</span>`);
-    if (t.group) badges.push(`<span class="pill purple">群聊: ${esc(t.group.name)}</span>`);
-
-    const hooksHTML = t.plugins_run ? Object.entries(t.plugins_run)
-      .filter(([, arr]) => arr && arr.length)
-      .map(([k, arr]) => `<span class="pill">${esc(k)}: ${esc(arr.join(', '))}</span>`).join('') : '';
-
-    let plannerHTML = '';
-    if (t.planner_decision) {
-      plannerHTML = `<div class="hint-text" style="font-weight:600;">决策层 (Planner)</div><div class="code-box">${esc(JSON.stringify(t.planner_decision, null, 2))}</div>`;
-    } else if (t.planner_raw) {
-      plannerHTML = `<div class="code-box">${esc(t.planner_raw)}</div>`;
-    }
-
-    let toolsHTML = '';
-    if (t.tool_calls && t.tool_calls.length) {
-      toolsHTML = t.tool_calls.map(tc => `<div class="note-box"><strong>工具 ${esc(tc.tool_name)}</strong>: ${esc(tc.output)}</div>`).join('');
-    }
-
-    let repliesHTML = '';
-    if (t.replies && t.replies.length) {
-      repliesHTML = t.replies.map(r => {
-        const bList = (r.bubbles || []).map((b, idx) =>
-          `<div class="bubble-trace-item">
-            <span class="mono" style="color:var(--purple);flex-shrink:0;">#${idx + 1} · ${b.delay_ms || 0}ms</span>
-            <span style="flex:1;">${esc(b.text || '[多媒体]')}</span>
-            <span class="pill ${idx < r.sent_count ? 'ok' : 'warn'}">${idx < r.sent_count ? '已发' : '取消'}</span>
-          </div>`
-        ).join('');
-        return `
-          <div class="hint-text" style="font-weight:600;">回复层 (Replyer) → ${esc(r.target_conv)}</div>
-          <div class="note-box">${esc(r.replyer_text)}</div>
-          ${bList ? `<div style="display:flex;flex-direction:column;gap:4px;">${bList}</div>` : ''}
-        `;
-      }).join('');
-    }
-
-    const errHTML = t.error ? `<div class="note-box" style="background:var(--danger-bg);border-color:#fda29b;color:#b42318;">${esc(t.error)}</div>` : '';
-
-    return `
-      <div class="card" style="padding:11px 12px;gap:7px;">
-        <div class="card-head">
-          <div class="kv-row">
-            <span class="pill ${stCls}">${esc(stLabel)}</span>
-            <span class="hint-text">${esc(ts)}</span>
-          </div>
-          <span class="mono hint-text">${t.duration_ms ? t.duration_ms + 'ms' : '...'}</span>
-        </div>
-        <div class="hint-text" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">入站: ${esc(t.incoming_preview || '')}</div>
-        ${badges.length ? `<div class="kv-row">${badges.join('')}</div>` : ''}
-        ${hooksHTML ? `<div class="kv-row">${hooksHTML}</div>` : ''}
-        ${plannerHTML}
-        ${toolsHTML}
-        ${repliesHTML}
-        ${errHTML}
-      </div>
-    `;
-  }).join('');
-}
-
-function upsertTrace(tr) {
-  const idx = state.traces.findIndex(x => x.id === tr.id);
-  if (idx >= 0) state.traces[idx] = tr;
-  else state.traces.unshift(tr);
-  if (state.traces.length > 50) state.traces.length = 50;
-  renderTraces();
-}
-
-// VIEW 5: Settings
-function renderSettings() {
-  const l = state.llmSettings;
-  if (l) {
-    $('setBaseURL').value = l.base_url || '';
-    $('setModel').value = l.model || '';
-    $('setTimeout').value = l.timeout_sec || 45;
-    $('setAPIKey').value = '';
-    $('setKeyHint').textContent = l.api_key_hint ? `(当前: ${l.api_key_hint})` : '';
-    $('settingsKeyPill').textContent = l.api_key_configured ? 'API Key 已就绪' : '未配置 API Key';
-    $('settingsKeyPill').className = l.api_key_configured ? 'pill ok' : 'pill warn';
-    $('setPlannerModel').value = l.planner_model || '';
-    $('setReplyerModel').value = l.replyer_model || '';
-    $('setMemoryModel').value = l.memory_model || '';
-    $('setPlannerTemp').value = l.planner_temp ?? 0.3;
-    $('setReplyerTemp').value = l.replyer_temp ?? 0.85;
-    $('setMemoryTemp').value = l.memory_temp ?? 0.2;
-  }
-  const d = state.dreamSettings;
-  if (d) {
-    $('setIdleMins').value = d.idle_minutes ?? 5;
-    $('setMinMsgs').value = d.min_new_messages ?? 3;
-    $('setDeepCron').value = d.deep_dream_cron || '';
-  }
-}
-
-// Sending messages
-async function sendMessage() {
-  const text = $('msgInput').value.trim();
-  const img = state.pendingImageDataURL;
-  if (!text && !img) return;
-  const conv = getActiveConv();
-  if (!conv) return;
-
-  let senderAccount = conv.webchat_account || 'user_zhangsan';
-  let senderName = conv.title;
-  if (conv.kind === 'group') {
-    const sel = $('speakerSelect');
-    const opt = sel.selectedOptions[0];
-    senderAccount = sel.value;
-    senderName = opt ? (opt.dataset.name || '') : '';
-    if (senderAccount === '__new_stranger__') {
-      senderAccount = 'guest_' + Math.random().toString(16).slice(2, 8);
-      senderName = '路人_' + senderAccount.slice(-4);
-    }
-  }
-
-  $('msgInput').value = '';
-  clearPendingImage();
-
-  try {
-    const res = await api('/api/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        conv_key: conv.conv_key,
-        sender_account: senderAccount,
-        sender_name: senderName,
-        text,
-        image_data_url: img,
-      }),
-    });
-    if (res.stranger_created) {
-      showToast(`已为未知账号自动创建名片: ${res.person.id}.md`);
-      await loadState(true);
-    }
-  } catch (e) {
-    showToast('发送失败: ' + e.message);
-  }
-}
-
-function setPendingImage(dataURL) {
-  state.pendingImageDataURL = dataURL;
-  $('imgPreview').src = dataURL;
-  $('imgPreviewWrap').classList.add('show');
-}
-function clearPendingImage() {
-  state.pendingImageDataURL = '';
-  $('imgPreview').src = '';
-  $('imgPreviewWrap').classList.remove('show');
-  $('imgInput').value = '';
-}
-function readImageFile(file) {
-  if (!file || !file.type.startsWith('image/')) return;
-  const reader = new FileReader();
-  reader.onload = () => setPendingImage(reader.result);
-  reader.readAsDataURL(file);
-}
-
-// SSE
-function connectSSE() {
-  if (state.sse) state.sse.close();
-  const sse = new EventSource('/api/events', { withCredentials: true });
-  state.sse = sse;
-
-  sse.addEventListener('connected', () => {
-    $('sseDot').className = 'dot ok';
-    $('sseText').textContent = '实时在线';
-  });
-  sse.addEventListener('message', (e) => {
-    const ev = JSON.parse(e.data);
-    if (ev && ev.data) appendMessageLive(ev.data);
-  });
-  sse.addEventListener('trace', (e) => {
-    const ev = JSON.parse(e.data);
-    if (ev && ev.data) upsertTrace(ev.data);
-  });
-  sse.addEventListener('dream', (e) => {
-    const ev = JSON.parse(e.data);
-    if (ev && ev.data) {
-      state.dreamLogs.unshift(ev.data);
-      renderContactsAndDream();
-      renderOverviewAndChannels();
-      if (!ev.data.skipped && !ev.data.error) {
-        showToast('做梦复盘完成：' + (ev.data.summary || '记忆已更新'));
-      }
-    }
-  });
-  sse.addEventListener('contacts_updated', () => loadState(true));
-  sse.addEventListener('plugins_updated', () => loadState(true));
-  sse.addEventListener('channel_status', () => loadState(true));
-  sse.onerror = () => {
-    $('sseDot').className = 'dot warn';
-    $('sseText').textContent = '重连中...';
-  };
-}
-
-// Bindings
-document.querySelectorAll('.nav-btn').forEach(btn => {
-  btn.addEventListener('click', () => switchView(btn.dataset.nav));
-});
-
-$('loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('loginError').style.display = 'none';
-  try {
-    await api('/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ password: $('loginPassword').value }),
-    });
-    hideLoginOverlay();
-    await loadState();
-    connectSSE();
-    showToast('登录成功');
-  } catch (err) {
-    $('loginError').textContent = err.message || '密码错误';
-    $('loginError').style.display = 'block';
-  }
-});
-
-$('btnLogout').addEventListener('click', async () => {
-  await api('/api/logout', { method: 'POST' }).catch(() => {});
-  showLoginOverlay();
-});
-
-$('btnRefreshOverview').addEventListener('click', () => loadState(true));
-$('btnSend').addEventListener('click', sendMessage);
-$('msgInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
-});
-$('msgInput').addEventListener('paste', (e) => {
-  for (const item of ((e.clipboardData || {}).items || [])) {
-    if (item.type && item.type.startsWith('image/')) { readImageFile(item.getAsFile()); e.preventDefault(); break; }
-  }
-});
-$('btnUploadImg').addEventListener('click', () => $('imgInput').click());
-$('imgInput').addEventListener('change', (e) => { if (e.target.files && e.target.files[0]) readImageFile(e.target.files[0]); });
-$('btnRemoveImg').addEventListener('click', clearPendingImage);
-$('speakerSelect').addEventListener('change', (e) => {
-  const opt = e.target.selectedOptions[0];
-  state.groupSpeakerAccount = e.target.value;
-  state.groupSpeakerName = opt ? (opt.dataset.name || '') : '';
-});
-
-$('btnQuickDream').addEventListener('click', () => triggerDream(state.activeConvKey));
-$('btnDreamNow').addEventListener('click', () => triggerDream($('dreamConvSelect').value));
-$('btnReloadCard').addEventListener('click', () => loadCard(state.currentCard.kind, state.currentCard.id, state.currentCard.title));
-$('btnSaveCard').addEventListener('click', saveCurrentCard);
-
-function openIDModal() {
-  $('newAccountInput').value = '';
-  $('newNameInput').value = '';
-  $('idModal').classList.add('show');
-  setTimeout(() => $('newAccountInput').focus(), 50);
-}
-$('btnNewIdentityChat').addEventListener('click', openIDModal);
-$('btnNewIdentityContacts').addEventListener('click', openIDModal);
-$('btnCloseID').addEventListener('click', () => $('idModal').classList.remove('show'));
-$('btnCancelID').addEventListener('click', () => $('idModal').classList.remove('show'));
-$('idForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    const res = await api('/api/identities', {
-      method: 'POST',
-      body: JSON.stringify({
-        account: $('newAccountInput').value.trim(),
-        name: $('newNameInput').value.trim(),
-      }),
-    });
-    $('idModal').classList.remove('show');
-    showToast(res.created ? `已自动建档陌生人: ${res.person.id}.md` : `已切换到: ${res.person.name}`);
-    await loadState(true);
-    await selectConversation(res.conv_key);
-    switchView('chat');
-  } catch (err) {
-    showToast('创建失败: ' + err.message);
-  }
-});
-
-$('llmSettingsForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    const res = await api('/api/config/llm', {
-      method: 'POST',
-      body: JSON.stringify({
-        base_url: $('setBaseURL').value.trim(),
-        model: $('setModel').value.trim(),
-        api_key: $('setAPIKey').value.trim(),
-        timeout_sec: parseInt($('setTimeout').value, 10) || 45,
-        planner_model: $('setPlannerModel').value.trim(),
-        replyer_model: $('setReplyerModel').value.trim(),
-        memory_model: $('setMemoryModel').value.trim(),
-        planner_temp: parseFloat($('setPlannerTemp').value),
-        replyer_temp: parseFloat($('setReplyerTemp').value),
-        memory_temp: parseFloat($('setMemoryTemp').value),
-      }),
-    });
-    state.llmSettings = res.llm_settings;
-    renderAPIStatus();
-    renderSettings();
-    showToast('LLM 配置已保存并立即生效');
-  } catch (err) {
-    showToast('保存失败: ' + err.message);
-  }
-});
-
-$('dreamSettingsForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    const res = await api('/api/config/dream', {
-      method: 'POST',
-      body: JSON.stringify({
-        idle_minutes: parseInt($('setIdleMins').value, 10) || 5,
-        min_new_messages: parseInt($('setMinMsgs').value, 10) || 3,
-        deep_dream_cron: $('setDeepCron').value.trim(),
-      }),
-    });
-    state.dreamSettings = res.dream_settings;
-    renderContactsAndDream();
-    renderSettings();
-    showToast('做梦模式配置已保存并立即生效');
-  } catch (err) {
-    showToast('保存失败: ' + err.message);
-  }
-});
-
-checkAuthAndBoot();
-</script>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
 </body>
 </html>

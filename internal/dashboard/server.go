@@ -4,25 +4,27 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"momo/internal/comm"
-	"momo/internal/comm/webchat"
 	"momo/internal/config"
+	"momo/internal/plugin"
 )
 
-//go:embed static/index.html
-var indexHTML []byte
+//go:embed static/*
+var staticFS embed.FS
 
 const sessionCookieName = "momo_session"
 
@@ -33,13 +35,13 @@ type StreamEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// Backend bridges the Launcher Dashboard to core, comm, plugins, and WebChat channel.
+// Backend bridges the Launcher Dashboard to core, comm, config, and plugins without coupling to concrete channels.
 type Backend interface {
 	Contacts() *comm.ContactManager
 	Config() *config.Manager
 	Channels() *comm.ChannelRegistry
-	WebChat() *webchat.Channel
-	ListPlugins() any
+	Plugins() *plugin.Manager
+	RestartChannel(name string) error
 	RecentTraces() any
 	DreamLogs() any
 	TriggerDream(ctx context.Context, convKey string, force bool) (any, error)
@@ -65,18 +67,26 @@ func NewServer(backend Backend) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.Handle("/static/", s.handleStatic())
 	mux.HandleFunc("/api/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
 
 	mux.HandleFunc("/api/state", s.requireAuth(s.handleState))
 	mux.HandleFunc("/api/channels", s.requireAuth(s.handleChannels))
+	mux.HandleFunc("/api/channels/config", s.requireAuth(s.handleChannelConfig))
 	mux.HandleFunc("/api/plugins", s.requireAuth(s.handlePlugins))
 	mux.HandleFunc("/api/plugins/builtin", s.requireAuth(s.handleBuiltinPluginUpdate))
+	mux.HandleFunc("/api/plugins/external/toggle", s.requireAuth(s.handleExternalPluginToggle))
+	mux.HandleFunc("/api/plugins/external/restart", s.requireAuth(s.handleExternalPluginRestart))
+	mux.HandleFunc("/api/plugins/external/config", s.requireAuth(s.handleExternalPluginConfig))
 	mux.HandleFunc("/api/messages", s.requireAuth(s.handleMessages))
 	mux.HandleFunc("/api/send", s.requireAuth(s.handleSend))
 	mux.HandleFunc("/api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("/api/cards", s.requireAuth(s.handleCards))
+	mux.HandleFunc("/api/contacts/people", s.requireAuth(s.handleContactsPeople))
+	mux.HandleFunc("/api/contacts/people/merge", s.requireAuth(s.handleContactsPeopleMerge))
+	mux.HandleFunc("/api/contacts/groups", s.requireAuth(s.handleContactsGroups))
 	mux.HandleFunc("/api/dream", s.requireAuth(s.handleDream))
 	mux.HandleFunc("/api/config/llm", s.requireAuth(s.handleLLMConfig))
 	mux.HandleFunc("/api/config/dream", s.requireAuth(s.handleDreamConfig))
@@ -244,37 +254,97 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// Pages & API Handlers
+// Pages & Static Assets
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
+	data, err := staticFS.ReadFile("static/index.html")
+	if err != nil {
+		http.Error(w, "index.html not found", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(indexHTML)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleStatic() http.Handler {
+	fsHandler := http.FileServer(http.FS(staticFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		fsHandler.ServeHTTP(w, r)
+	})
+}
+
+// Helpers
+
+func (s *Server) listChannels() []comm.ChannelInfo {
+	if reg := s.backend.Channels(); reg != nil {
+		if list := reg.ListInfo(); list != nil {
+			return list
+		}
+	}
+	return []comm.ChannelInfo{}
+}
+
+func (s *Server) listPlugins() []plugin.PluginInfo {
+	if pm := s.backend.Plugins(); pm != nil {
+		if list := pm.ListInfo(); list != nil {
+			return list
+		}
+	}
+	return []plugin.PluginInfo{}
 }
 
 type convItem struct {
-	ConvKey        string `json:"conv_key"`
-	Kind           string `json:"kind"` // "dm" | "group"
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Subtitle       string `json:"subtitle,omitempty"`
-	WebChatAccount string `json:"webchat_account,omitempty"`
-	PlatformGroup  string `json:"platform_group,omitempty"`
+	ConvKey         string            `json:"conv_key"`
+	Kind            string            `json:"kind"` // "dm" | "group"
+	ID              string            `json:"id"`
+	Title           string            `json:"title"`
+	Subtitle        string            `json:"subtitle,omitempty"`
+	Channels        []string          `json:"channels"`
+	ChannelAccounts map[string]string `json:"channel_accounts,omitempty"`
 }
 
-func pickWebAccount(accounts map[string]string, fallback string) string {
-	if acc := accounts["webchat"]; acc != "" {
-		return acc
+func buildConvChannels(bindings []comm.AccountBinding, primaryFn func(string) string, logChannels []string) ([]string, map[string]string) {
+	chSet := make(map[string]struct{})
+	chAccounts := make(map[string]string)
+
+	for _, b := range bindings {
+		ch := comm.NormalizeChannelName(b.Channel)
+		if ch == "" {
+			continue
+		}
+		chSet[ch] = struct{}{}
+		if _, exists := chAccounts[ch]; !exists {
+			if acc := primaryFn(ch); acc != "" {
+				chAccounts[ch] = acc
+			}
+		}
 	}
-	if acc := accounts["webui"]; acc != "" {
-		return acc
+	for _, ch := range logChannels {
+		norm := comm.NormalizeChannelName(ch)
+		if norm != "" {
+			chSet[norm] = struct{}{}
+		}
 	}
-	return fallback
+
+	channels := make([]string, 0, len(chSet))
+	for ch := range chSet {
+		channels = append(channels, ch)
+	}
+	sort.Strings(channels)
+
+	if len(chAccounts) == 0 {
+		chAccounts = nil
+	}
+	return channels, chAccounts
 }
+
+// API Handlers
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -283,34 +353,41 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	contacts := s.backend.Contacts()
 	people, _ := contacts.ListPeople()
+	if people == nil {
+		people = []*comm.Person{}
+	}
 	groups, _ := contacts.ListGroups()
+	if groups == nil {
+		groups = []*comm.Group{}
+	}
 	cfg := s.backend.Config().Get()
 
-	var convs []convItem
+	convs := make([]convItem, 0, len(people)+len(groups))
 	for _, p := range people {
+		convKey := "dm:" + p.ID
+		chs, chAccs := buildConvChannels(p.AllBindings(), p.PrimaryAccount, contacts.ChannelsSeenInLog(convKey))
 		convs = append(convs, convItem{
-			ConvKey:        "dm:" + p.ID,
-			Kind:           "dm",
-			ID:             p.ID,
-			Title:          p.Name,
-			Subtitle:       p.Relation,
-			WebChatAccount: pickWebAccount(p.Accounts, "user_"+p.ID),
+			ConvKey:         convKey,
+			Kind:            "dm",
+			ID:              p.ID,
+			Title:           p.Name,
+			Subtitle:        p.Relation,
+			Channels:        chs,
+			ChannelAccounts: chAccs,
 		})
 	}
 	for _, g := range groups {
+		convKey := "group:" + g.ID
+		chs, chAccs := buildConvChannels(g.AllBindings(), g.PrimaryAccount, contacts.ChannelsSeenInLog(convKey))
 		convs = append(convs, convItem{
-			ConvKey:       "group:" + g.ID,
-			Kind:          "group",
-			ID:            g.ID,
-			Title:         g.Name,
-			Subtitle:      "群聊",
-			PlatformGroup: pickWebAccount(g.Accounts, "group_"+g.ID),
+			ConvKey:         convKey,
+			Kind:            "group",
+			ID:              g.ID,
+			Title:           g.Name,
+			Subtitle:        "群聊",
+			Channels:        chs,
+			ChannelAccounts: chAccs,
 		})
-	}
-
-	var channels []comm.ChannelInfo
-	if reg := s.backend.Channels(); reg != nil {
-		channels = reg.ListInfo()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -318,8 +395,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		"data_dir":              cfg.Agent.DataDir,
 		"dashboard_addr":        cfg.Dashboard.Addr,
 		"auth_required":         cfg.Dashboard.Password != "",
-		"channels":              channels,
-		"plugins":               s.backend.ListPlugins(),
+		"channels":              s.listChannels(),
+		"channel_settings":      s.backend.Config().ChannelsSettings(),
+		"plugins":               s.listPlugins(),
 		"builtin_plugin_config": cfg.Plugins.Builtin,
 		"conversations":         convs,
 		"people":                people,
@@ -336,14 +414,49 @@ func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var list []comm.ChannelInfo
-	if reg := s.backend.Channels(); reg != nil {
-		list = reg.ListInfo()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"channels":         s.listChannels(),
+		"channel_settings": s.backend.Config().ChannelsSettings(),
+	})
+}
+
+func (s *Server) handleChannelConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
-	if list == nil {
-		list = []comm.ChannelInfo{}
+	var req config.ChannelConfigUpdate
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error()})
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
+	if strings.TrimSpace(req.Channel) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "channel is required"})
+		return
+	}
+	if err := s.backend.Config().UpdateChannelConfig(req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	restartErr := s.backend.RestartChannel(req.Channel)
+	channels := s.listChannels()
+	settings := s.backend.Config().ChannelsSettings()
+
+	s.backend.PublishEvent("channel_status", map[string]any{
+		"channel":  req.Channel,
+		"channels": channels,
+	})
+
+	resp := map[string]any{
+		"ok":               true,
+		"channels":         channels,
+		"channel_settings": settings,
+	}
+	if restartErr != nil {
+		resp["warning"] = restartErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +465,7 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plugins":        s.backend.ListPlugins(),
+		"plugins":        s.listPlugins(),
 		"builtin_config": s.backend.Config().Get().Plugins.Builtin,
 	})
 }
@@ -374,9 +487,119 @@ func (s *Server) handleBuiltinPluginUpdate(w http.ResponseWriter, r *http.Reques
 	s.backend.PublishEvent("plugins_updated", map[string]any{"name": req.Name})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
-		"plugins":        s.backend.ListPlugins(),
+		"plugins":        s.listPlugins(),
 		"builtin_config": s.backend.Config().Get().Plugins.Builtin,
 	})
+}
+
+func (s *Server) handleExternalPluginToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	pm := s.backend.Plugins()
+	if pm == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "plugin manager unavailable"})
+		return
+	}
+	if err := pm.SetExternalEnabled(req.Name, req.Enabled); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.backend.PublishEvent("plugins_updated", map[string]any{"name": req.Name, "enabled": req.Enabled})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"plugins": s.listPlugins(),
+	})
+}
+
+func (s *Server) handleExternalPluginRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	pm := s.backend.Plugins()
+	if pm == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "plugin manager unavailable"})
+		return
+	}
+	if err := pm.RestartExternal(req.Name); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.backend.PublishEvent("plugins_updated", map[string]any{"name": req.Name, "restarted": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"plugins": s.listPlugins(),
+	})
+}
+
+func (s *Server) handleExternalPluginConfig(w http.ResponseWriter, r *http.Request) {
+	pm := s.backend.Plugins()
+	if pm == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "plugin manager unavailable"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		if name == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing plugin name"})
+			return
+		}
+		manifest, err := pm.GetExternalManifest(name)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
+
+	case http.MethodPut:
+		var req struct {
+			Name       string         `json:"name"`
+			Config     map[string]any `json:"config"`
+			TimeoutSec *int           `json:"timeout_sec"`
+			RawYAML    string         `json:"raw_yaml"`
+			Restart    bool           `json:"restart"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing plugin name"})
+			return
+		}
+		if err := pm.UpdateExternalConfig(req.Name, req.Config, req.TimeoutSec, req.RawYAML, req.Restart); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		manifest, _ := pm.GetExternalManifest(req.Name)
+		s.backend.PublishEvent("plugins_updated", map[string]any{"name": req.Name})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"plugins":  s.listPlugins(),
+			"manifest": manifest,
+		})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
@@ -389,10 +612,20 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing conv_key"})
 		return
 	}
-	msgs, err := s.backend.Contacts().ReadRecentLogs(convKey, 100)
+	msgs, err := s.backend.Contacts().ReadRecentLogs(convKey, 200)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if channelFilter := strings.TrimSpace(r.URL.Query().Get("channel")); channelFilter != "" {
+		targetCh := comm.NormalizeChannelName(channelFilter)
+		filtered := make([]comm.Message, 0, len(msgs))
+		for _, m := range msgs {
+			if comm.NormalizeChannelName(m.Channel) == targetCh {
+				filtered = append(filtered, m)
+			}
+		}
+		msgs = filtered
 	}
 	if msgs == nil {
 		msgs = []comm.Message{}
@@ -405,13 +638,9 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	wc := s.backend.WebChat()
-	if wc == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "webchat 渠道未启用"})
-		return
-	}
 
 	var req struct {
+		Channel       string `json:"channel"`
 		ConvKey       string `json:"conv_key"`
 		SenderAccount string `json:"sender_account"`
 		SenderName    string `json:"sender_name"`
@@ -422,74 +651,45 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error()})
 		return
 	}
+
+	channel := strings.TrimSpace(req.Channel)
+	if channel == "" {
+		channel = "webchat"
+	}
+
+	reg := s.backend.Channels()
+	if reg == nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "该渠道未声明网页发消息能力，仅支持只读旁观"})
+		return
+	}
+	wc, ok := reg.GetWebInput(channel)
+	if !ok {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "该渠道未声明网页发消息能力，仅支持只读旁观"})
+		return
+	}
+
 	if strings.TrimSpace(req.Text) == "" && strings.TrimSpace(req.ImageDataURL) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty message"})
 		return
 	}
-	if strings.TrimSpace(req.SenderAccount) == "" {
-		req.SenderAccount = "user_zhangsan"
-	}
 
-	contacts := s.backend.Contacts()
-	person, strangerCreated, err := contacts.ResolvePerson("webchat", req.SenderAccount, req.SenderName)
+	res, err := wc.SubmitWebInput(r.Context(), comm.WebInputRequest{
+		ConvKey:       req.ConvKey,
+		SenderAccount: req.SenderAccount,
+		SenderName:    req.SenderName,
+		Text:          req.Text,
+		ImageDataURL:  req.ImageDataURL,
+	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-
-	var groupID string
-	convKey := strings.TrimSpace(req.ConvKey)
-	if strings.HasPrefix(convKey, "group:") {
-		gid := strings.TrimPrefix(convKey, "group:")
-		if g, _, gErr := contacts.ResolveGroup("webchat", gid, gid); gErr == nil {
-			groupID = g.ID
-			convKey = "group:" + g.ID
-		} else {
-			groupID = gid
-		}
-	} else {
-		convKey = "dm:" + person.ID
-	}
-
-	var segs []comm.Segment
-	if strings.TrimSpace(req.Text) != "" {
-		segs = append(segs, comm.Segment{Type: comm.SegText, Text: strings.TrimSpace(req.Text)})
-	}
-	if strings.TrimSpace(req.ImageDataURL) != "" {
-		segs = append(segs, comm.Segment{Type: comm.SegImage, URL: strings.TrimSpace(req.ImageDataURL)})
-	}
-
-	msg := comm.Message{
-		Channel:    wc.Name(),
-		ConvKey:    convKey,
-		SenderID:   person.ID,
-		SenderName: person.Name,
-		GroupID:    groupID,
-		Segments:   segs,
-		Timestamp:  time.Now(),
-		PlatformRaw: map[string]any{
-			"sender_account":   req.SenderAccount,
-			"stranger_created": strangerCreated,
-		},
-	}
-
-	if strangerCreated {
-		s.backend.PublishEvent("contacts_updated", map[string]any{
-			"stranger_created": true,
-			"person":           person,
-		})
-	}
-
-	if err := wc.SubmitInbound(context.Background(), msg); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
-		"conv_key":         convKey,
-		"person":           person,
-		"stranger_created": strangerCreated,
+		"conv_key":         res.ConvKey,
+		"person":           res.Person,
+		"stranger_created": res.StrangerCreated,
 	})
 }
 
@@ -499,6 +699,7 @@ func (s *Server) handleIdentities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Channel string `json:"channel"`
 		Account string `json:"account"`
 		Name    string `json:"name"`
 	}
@@ -506,12 +707,28 @@ func (s *Server) handleIdentities(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
+	channel := strings.TrimSpace(req.Channel)
+	if channel == "" {
+		channel = "webchat"
+	}
+
+	reg := s.backend.Channels()
+	if reg == nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "该渠道不支持从网页创建测试身份"})
+		return
+	}
+	ch, ok := reg.Get(channel)
+	if !ok || ch == nil || !ch.Info().UI.AllowIdentityNew {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "该渠道不支持从网页创建测试身份"})
+		return
+	}
+
 	if strings.TrimSpace(req.Account) == "" {
 		b := make([]byte, 3)
 		_, _ = rand.Read(b)
 		req.Account = "guest_" + hex.EncodeToString(b)
 	}
-	person, created, err := s.backend.Contacts().ResolvePerson("webchat", req.Account, req.Name)
+	person, created, err := s.backend.Contacts().ResolvePerson(ch.Name(), req.Account, req.Name)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -527,6 +744,7 @@ func (s *Server) handleIdentities(w http.ResponseWriter, r *http.Request) {
 		"created":  created,
 		"conv_key": "dm:" + person.ID,
 		"account":  req.Account,
+		"channel":  ch.Name(),
 	})
 }
 
@@ -642,6 +860,181 @@ func (s *Server) handleCards(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": req.Kind, "id": req.ID})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func readDeleteID(w http.ResponseWriter, r *http.Request) string {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id != "" {
+		return id
+	}
+	if r.Body != nil {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err == nil || errors.Is(err, io.EOF) {
+			id = strings.TrimSpace(req.ID)
+		}
+	}
+	return id
+}
+
+func (s *Server) handleContactsPeople(w http.ResponseWriter, r *http.Request) {
+	contacts := s.backend.Contacts()
+	switch r.Method {
+	case http.MethodPost:
+		var req struct {
+			ID         string                `json:"id"`
+			Name       string                `json:"name"`
+			Relation   string                `json:"relation"`
+			Aliases    []string              `json:"aliases"`
+			Bindings   []comm.AccountBinding `json:"bindings"`
+			OwnerNotes string                `json:"owner_notes"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		p, err := contacts.CreatePerson(req.ID, req.Name, req.Relation, req.Aliases, req.Bindings, req.OwnerNotes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "person", "id": p.ID, "action": "create"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "person": p})
+
+	case http.MethodPut:
+		var req struct {
+			ID string `json:"id"`
+			comm.PersonProfileUpdate
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			id = strings.TrimSpace(r.URL.Query().Get("id"))
+		}
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing person id"})
+			return
+		}
+		p, err := contacts.UpdatePersonProfile(id, req.PersonProfileUpdate)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "person", "id": p.ID, "action": "update"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "person": p})
+
+	case http.MethodDelete:
+		id := readDeleteID(w, r)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing person id"})
+			return
+		}
+		if err := contacts.DeletePerson(id); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "person", "id": id, "action": "delete"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleContactsPeopleMerge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		TargetID string `json:"target_id"`
+		SourceID string `json:"source_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	p, err := s.backend.Contacts().MergePeople(req.TargetID, req.SourceID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.backend.PublishEvent("contacts_updated", map[string]any{
+		"kind":      "person",
+		"action":    "merge",
+		"target_id": req.TargetID,
+		"source_id": req.SourceID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "person": p})
+}
+
+func (s *Server) handleContactsGroups(w http.ResponseWriter, r *http.Request) {
+	contacts := s.backend.Contacts()
+	switch r.Method {
+	case http.MethodPost:
+		var req struct {
+			ID         string                `json:"id"`
+			Name       string                `json:"name"`
+			Bindings   []comm.AccountBinding `json:"bindings"`
+			OwnerNotes string                `json:"owner_notes"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		g, err := contacts.CreateGroup(req.ID, req.Name, req.Bindings, req.OwnerNotes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "group", "id": g.ID, "action": "create"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group": g})
+
+	case http.MethodPut:
+		var req struct {
+			ID string `json:"id"`
+			comm.GroupProfileUpdate
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*1024*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			id = strings.TrimSpace(r.URL.Query().Get("id"))
+		}
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing group id"})
+			return
+		}
+		g, err := contacts.UpdateGroupProfile(id, req.GroupProfileUpdate)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "group", "id": g.ID, "action": "update"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "group": g})
+
+	case http.MethodDelete:
+		id := readDeleteID(w, r)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing group id"})
+			return
+		}
+		if err := contacts.DeleteGroup(id); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		s.backend.PublishEvent("contacts_updated", map[string]any{"kind": "group", "id": id, "action": "delete"})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	default:

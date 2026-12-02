@@ -161,6 +161,43 @@ type BuiltinPluginUpdate struct {
 	MaxDelayMs     *int   `json:"max_delay_ms,omitempty"`
 }
 
+type QQSettingsView struct {
+	Enabled                bool   `json:"enabled"`
+	AppID                  string `json:"app_id"`
+	ClientSecretConfigured bool   `json:"client_secret_configured"`
+	ClientSecretHint       string `json:"client_secret_hint"`
+	Mode                   string `json:"mode"`
+	Sandbox                bool   `json:"sandbox"`
+	APIBaseURL             string `json:"api_base_url"`
+	TokenURL               string `json:"token_url"`
+	SendMode               string `json:"send_mode"`
+	PassiveFallback        bool   `json:"passive_fallback"`
+	WebhookAddr            string `json:"webhook_addr"`
+	WebhookPath            string `json:"webhook_path"`
+	VerifySignature        bool   `json:"verify_signature"`
+}
+
+type ChannelsSettingsView struct {
+	WebChat WebChatConfig  `json:"webchat"`
+	QQ      QQSettingsView `json:"qq"`
+}
+
+type ChannelConfigUpdate struct {
+	Channel         string  `json:"channel"` // "webchat" | "qq"
+	Enabled         *bool   `json:"enabled,omitempty"`
+	AppID           *string `json:"app_id,omitempty"`
+	ClientSecret    *string `json:"client_secret,omitempty"` // empty string = keep existing
+	Mode            *string `json:"mode,omitempty"`
+	Sandbox         *bool   `json:"sandbox,omitempty"`
+	APIBaseURL      *string `json:"api_base_url,omitempty"`
+	TokenURL        *string `json:"token_url,omitempty"`
+	SendMode        *string `json:"send_mode,omitempty"`
+	PassiveFallback *bool   `json:"passive_fallback,omitempty"`
+	WebhookAddr     *string `json:"webhook_addr,omitempty"`
+	WebhookPath     *string `json:"webhook_path,omitempty"`
+	VerifySignature *bool   `json:"verify_signature,omitempty"`
+}
+
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 func ExpandEnv(s string) string {
@@ -348,6 +385,14 @@ func resolveConfig(raw Config) Config {
 	res.Channels.QQ.WebhookPath = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookPath))
 	res.Channels.QQ.WebhookTLSCert = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookTLSCert))
 	res.Channels.QQ.WebhookTLSKey = strings.TrimSpace(ExpandEnv(raw.Channels.QQ.WebhookTLSKey))
+	if raw.Channels.QQ.PassiveFallback != nil {
+		v := *raw.Channels.QQ.PassiveFallback
+		res.Channels.QQ.PassiveFallback = &v
+	}
+	if raw.Channels.QQ.VerifySignature != nil {
+		v := *raw.Channels.QQ.VerifySignature
+		res.Channels.QQ.VerifySignature = &v
+	}
 	res.Plugins.Dir = ExpandEnv(raw.Plugins.Dir)
 	return res
 }
@@ -546,6 +591,143 @@ func (m *Manager) UpdateBuiltinPlugin(u BuiltinPluginUpdate) error {
 		}
 	default:
 		return fmt.Errorf("unknown builtin plugin %q", u.Name)
+	}
+
+	m.resolved = resolveConfig(m.raw)
+	if m.path == "" {
+		return nil
+	}
+	return m.saveLocked()
+}
+
+func (m *Manager) ChannelsSettings() ChannelsSettingsView {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	qq := m.resolved.Channels.QQ
+	rawSecret := m.raw.Channels.QQ.ClientSecret
+	secret := qq.ClientSecret
+	hint := "未配置"
+	if secret != "" {
+		if len(secret) <= 8 {
+			hint = "已配置 (***)"
+		} else {
+			hint = secret[:4] + "..." + secret[len(secret)-4:]
+		}
+	} else if strings.Contains(rawSecret, "${") {
+		hint = fmt.Sprintf("未配置 (环境变量 %s 为空)", rawSecret)
+	}
+
+	mode := qq.Mode
+	if mode == "" {
+		mode = "websocket"
+	}
+	sendMode := qq.SendMode
+	if sendMode == "" {
+		sendMode = "proactive"
+	}
+	passiveFallback := true
+	if qq.PassiveFallback != nil {
+		passiveFallback = *qq.PassiveFallback
+	}
+	verifySignature := true
+	if qq.VerifySignature != nil {
+		verifySignature = *qq.VerifySignature
+	}
+	webhookAddr := qq.WebhookAddr
+	if webhookAddr == "" {
+		webhookAddr = "0.0.0.0:8080"
+	}
+	webhookPath := qq.WebhookPath
+	if webhookPath == "" {
+		webhookPath = "/qq/webhook"
+	}
+
+	return ChannelsSettingsView{
+		WebChat: m.resolved.Channels.WebChat,
+		QQ: QQSettingsView{
+			Enabled:                qq.Enabled,
+			AppID:                  qq.AppID,
+			ClientSecretConfigured: secret != "",
+			ClientSecretHint:       hint,
+			Mode:                   mode,
+			Sandbox:                qq.Sandbox,
+			APIBaseURL:             qq.APIBaseURL,
+			TokenURL:               qq.TokenURL,
+			SendMode:               sendMode,
+			PassiveFallback:        passiveFallback,
+			WebhookAddr:            webhookAddr,
+			WebhookPath:            webhookPath,
+			VerifySignature:        verifySignature,
+		},
+	}
+}
+
+func (m *Manager) UpdateChannelConfig(u ChannelConfigUpdate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	switch strings.ToLower(strings.TrimSpace(u.Channel)) {
+	case "webchat":
+		if u.Enabled != nil {
+			m.raw.Channels.WebChat.Enabled = *u.Enabled
+		}
+	case "qq":
+		var mode string
+		if u.Mode != nil {
+			mode = strings.ToLower(strings.TrimSpace(*u.Mode))
+			if mode != "websocket" && mode != "webhook" {
+				return fmt.Errorf("invalid qq mode %q: must be websocket or webhook", *u.Mode)
+			}
+		}
+		var sendMode string
+		if u.SendMode != nil {
+			sendMode = strings.ToLower(strings.TrimSpace(*u.SendMode))
+			if sendMode != "proactive" && sendMode != "passive_first" {
+				return fmt.Errorf("invalid qq send_mode %q: must be proactive or passive_first", *u.SendMode)
+			}
+		}
+
+		if u.Enabled != nil {
+			m.raw.Channels.QQ.Enabled = *u.Enabled
+		}
+		if u.AppID != nil {
+			m.raw.Channels.QQ.AppID = strings.TrimSpace(*u.AppID)
+		}
+		if u.ClientSecret != nil && strings.TrimSpace(*u.ClientSecret) != "" {
+			m.raw.Channels.QQ.ClientSecret = strings.TrimSpace(*u.ClientSecret)
+		}
+		if u.Mode != nil {
+			m.raw.Channels.QQ.Mode = mode
+		}
+		if u.Sandbox != nil {
+			m.raw.Channels.QQ.Sandbox = *u.Sandbox
+		}
+		if u.APIBaseURL != nil {
+			m.raw.Channels.QQ.APIBaseURL = strings.TrimRight(strings.TrimSpace(*u.APIBaseURL), "/")
+		}
+		if u.TokenURL != nil {
+			m.raw.Channels.QQ.TokenURL = strings.TrimSpace(*u.TokenURL)
+		}
+		if u.SendMode != nil {
+			m.raw.Channels.QQ.SendMode = sendMode
+		}
+		if u.PassiveFallback != nil {
+			v := *u.PassiveFallback
+			m.raw.Channels.QQ.PassiveFallback = &v
+		}
+		if u.WebhookAddr != nil {
+			m.raw.Channels.QQ.WebhookAddr = strings.TrimSpace(*u.WebhookAddr)
+		}
+		if u.WebhookPath != nil {
+			m.raw.Channels.QQ.WebhookPath = strings.TrimSpace(*u.WebhookPath)
+		}
+		if u.VerifySignature != nil {
+			v := *u.VerifySignature
+			m.raw.Channels.QQ.VerifySignature = &v
+		}
+	default:
+		return fmt.Errorf("unknown channel %q", u.Channel)
 	}
 
 	m.resolved = resolveConfig(m.raw)

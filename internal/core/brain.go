@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"momo/internal/comm"
@@ -27,9 +28,12 @@ type PlannerDecision struct {
 }
 
 type DreamLLMOutput struct {
-	Summary        string            `json:"summary"`
-	PersonMemories map[string]string `json:"person_memories,omitempty"`
-	GroupMemory    string            `json:"group_memory,omitempty"`
+	Summary               string              `json:"summary"`
+	PersonMemories        map[string]string   `json:"person_memories,omitempty"`         // 总体记忆 (cross-channel personal facts)
+	PersonChannelMemories map[string]string   `json:"person_channel_memories,omitempty"` // 当前渠道/场景独立记忆 (for in.ChannelScope)
+	PersonNames           map[string]string   `json:"person_names,omitempty"`            // 可选：当明确得知对方真实名字时更新 name
+	PersonAliases         map[string][]string `json:"person_aliases,omitempty"`          // 可选：后期总结提炼出的外号/昵称
+	GroupMemory           string              `json:"group_memory,omitempty"`
 }
 
 type ToolHistoryItem struct {
@@ -218,36 +222,72 @@ func (b *Brain) Reply(ctx context.Context, in ReplyerInput) (string, error) {
 }
 
 type DreamInput struct {
-	ConvKey     string
-	IsGroup     bool
-	NewMessages []comm.Message
-	People      map[string]*comm.Person
-	Group       *comm.Group
+	ConvKey      string
+	ChannelScope string
+	IsGroup      bool
+	NewMessages  []comm.Message
+	People       map[string]*comm.Person
+	Group        *comm.Group
 }
 
 func (b *Brain) Dream(ctx context.Context, in DreamInput) (*DreamLLMOutput, string, error) {
+	scope := strings.TrimSpace(in.ChannelScope)
+	if scope == "" {
+		scope = comm.FormatMemoryScope("webchat", in.ConvKey)
+	}
+
 	var sys strings.Builder
-	fmt.Fprintf(&sys, "你是「%s」的长记忆整理大脑（做梦模式）。你负责在聊天安静后复盘新增对话，把真正有长期价值的信息提炼、合并、去重并精简到名片的「长期记忆」区。\n\n", b.agentName)
-	sys.WriteString(`【整理原则】
-1. 只保留有长期价值的事实（人物性格、喜好、近况、重要约定、关系变化、群内共同梗等），丢弃一次性寒暄和无营养闲聊。
-2. 将新事实与旧的长期记忆自然融合、合并重复项、更新过时信息，每张名片保持精炼（3~10 条以 "- " 开头的 Markdown 列表）。
-3. 严禁虚构对话中没出现过的事实；如果某人的记忆没有实质新增或变化，可原样保留或省略该人 key。
-4. 只输出严格合法的 JSON 对象（不要用 markdown 代码块包裹），结构如下：
+	fmt.Fprintf(&sys, "你是「%s」的长记忆整理大脑（做梦模式）。你负责在聊天安静后复盘新增对话，将真正有价值的信息分层提炼、合并、去重并精简到名片的「总体记忆」与「渠道记忆」区。\n\n", b.agentName)
+	sys.WriteString(`【分层整理原则】
+1. 严格区分「总体记忆」与「当前渠道/场景记忆」：
+   - person_memories（总体记忆）：跨渠道通用的长期个人事实，如性格特征、稳定喜好、职业/背景、重要关系变化、长期约定等。
+   - person_channel_memories（当前场景渠道记忆）：仅与当前渠道/群聊场景相关的近况、话题脉络、互动语境或临时计划，避免把一次性场景细节堆进总体记忆。
+2. 融合与精简：将新事实与对应旧记忆自然融合、合并重复项、更新过时信息；每块记忆保持精炼（3~10 条以 "- " 开头的 Markdown 列表），丢弃无营养寒暄。
+3. 严禁虚构对话中没出现过的事实；如果某人在某层记忆没有实质新增或变化，可省略该人 key。
+4. 名字与外号提炼（可选，保守原则）：
+   - person_names：仅当对话中明确得知对方真实称呼或名字（例如当前名字仍是「陌生人_xxx」或占位名，对方自报姓名或大家明确叫出其名字）时输出新名字；否则省略。
+   - person_aliases：若对话中出现并坐实了新的外号/昵称，可输出要追加的外号数组；无新增则省略。
+5. 只输出严格合法的 JSON 对象（不要用 markdown 代码块包裹），结构如下：
 {
   "summary": "用1~2句自然中文总结这次做梦整理了什么（方便统筹者查看）",
   "person_memories": {
-    "<person_id>": "- 精简后的完整长期记忆条目1\n- 条目2"
+    "<person_id>": "- 精简后的完整总体记忆条目1\n- 条目2"
+  },
+  "person_channel_memories": {
+    "<person_id>": "- 精简后的当前场景渠道记忆条目1\n- 条目2"
+  },
+  "person_names": {
+    "<person_id>": "确认得知的真实名字（可选）"
+  },
+  "person_aliases": {
+    "<person_id>": ["新增外号1"]
   },
   "group_memory": "- 若为群聊，填写精简后的完整群记忆与共同梗；私聊留空字符串"
 }`)
 
 	var user strings.Builder
-	fmt.Fprintf(&user, "会话：%s\n\n", in.ConvKey)
+	fmt.Fprintf(&user, "会话：%s（当前渠道场景：%s）\n\n", in.ConvKey, scope)
 
 	if len(in.People) > 0 {
-		user.WriteString("【涉及人物现有长期记忆】\n")
-		for id, p := range in.People {
-			fmt.Fprintf(&user, "person_id=%s (%s):\n%s\n\n", id, p.Name, emptyFallback(p.LongTermMemory, "（暂无）"))
+		user.WriteString("【涉及人物现有记忆与称呼】\n")
+		ids := make([]string, 0, len(in.People))
+		for id := range in.People {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			p := in.People[id]
+			aliases := "（无）"
+			if len(p.Aliases) > 0 {
+				aliases = strings.Join(p.Aliases, " / ")
+			}
+			chMem := ""
+			if p.ChannelMemories != nil {
+				chMem = p.ChannelMemories[scope]
+			}
+			fmt.Fprintf(&user, "person_id=%s (名字=%s, 现有外号=%s):\n", id, p.Name, aliases)
+			fmt.Fprintf(&user, "- 现有总体记忆：\n%s\n", emptyFallback(p.LongTermMemory, "（暂无）"))
+			fmt.Fprintf(&user, "- 现有当前场景渠道记忆 [%s]：\n%s\n\n", scope, emptyFallback(chMem, "（暂无）"))
 		}
 	}
 	if in.Group != nil {

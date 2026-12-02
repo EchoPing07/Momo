@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -287,6 +288,13 @@ func (e *Engine) processTurn(ctx context.Context, convKey string, batch []comm.M
 					outText = "错误: " + tErr.Error()
 				} else if tRes.Error != "" {
 					outText = "错误: " + tRes.Error
+				} else if act.ToolName == "update_person_profile" {
+					e.bus.Publish("contacts_updated", map[string]any{
+						"source":    "tool",
+						"tool_name": act.ToolName,
+						"conv_key":  convKey,
+						"args":      act.Args,
+					})
 				}
 				toolHistory = append(toolHistory, ToolHistoryItem{
 					ToolName: act.ToolName,
@@ -450,17 +458,17 @@ func (e *Engine) resolveTarget(src comm.Message, act PlannerAction) (convKey, ch
 			groupID = ""
 			convKey = "dm:" + p.ID
 			if tc := strings.TrimSpace(act.TargetChannel); tc != "" {
-				if _, ok := e.registry.Get(tc); ok {
-					channel = tc
+				if ch, ok := e.registry.Get(tc); ok && ch != nil {
+					channel = ch.Name()
 				}
 			}
-			if acc, ok := p.Accounts[channel]; ok {
+			if acc := p.PrimaryAccount(channel); acc != "" {
 				platformTargetID = acc
 			} else {
-				for chName, acc := range p.Accounts {
-					if _, ok := e.registry.Get(chName); ok {
-						channel = chName
-						platformTargetID = acc
+				for _, b := range p.AllBindings() {
+					if ch, ok := e.registry.Get(b.Channel); ok && ch != nil {
+						channel = ch.Name()
+						platformTargetID = b.Account
 						break
 					}
 				}
@@ -472,19 +480,19 @@ func (e *Engine) resolveTarget(src comm.Message, act PlannerAction) (convKey, ch
 	// Only override channel when Planner specifies an actual registered channel name (e.g. "qq", "webchat").
 	// Guards against LLM outputting "group" or a group_id in target_channel.
 	if tc := strings.TrimSpace(act.TargetChannel); tc != "" {
-		if _, ok := e.registry.Get(tc); ok {
-			channel = tc
+		if ch, ok := e.registry.Get(tc); ok && ch != nil {
+			channel = ch.Name()
 		} else {
 			log.Printf("[core] ignoring unknown planner target_channel %q, keeping source channel %q", tc, channel)
 		}
 	}
 	if groupID != "" {
 		if g, err := e.contacts.GetGroup(groupID); err == nil {
-			platformTargetID = g.Accounts[channel]
+			platformTargetID = g.PrimaryAccount(channel)
 		}
 	} else if personID != "" {
 		if p, err := e.contacts.GetPerson(personID); err == nil {
-			platformTargetID = p.Accounts[channel]
+			platformTargetID = p.PrimaryAccount(channel)
 		}
 	}
 	return
@@ -597,12 +605,25 @@ func (e *Engine) RunDream(ctx context.Context, convKey string, reason string, fo
 		}
 	}
 
+	dreamCh := ""
+	for i := len(newMsgs) - 1; i >= 0; i-- {
+		if c := strings.TrimSpace(newMsgs[i].Channel); c != "" {
+			dreamCh = c
+			break
+		}
+	}
+	if dreamCh == "" {
+		dreamCh = "webchat"
+	}
+	channelScope := comm.FormatMemoryScope(dreamCh, convKey)
+
 	dreamOut, _, err := e.brain.Dream(ctx, DreamInput{
-		ConvKey:     convKey,
-		IsGroup:     isGroup,
-		NewMessages: newMsgs,
-		People:      peopleMap,
-		Group:       group,
+		ConvKey:      convKey,
+		ChannelScope: channelScope,
+		IsGroup:      isGroup,
+		NewMessages:  newMsgs,
+		People:       peopleMap,
+		Group:        group,
 	})
 	if err != nil {
 		entry := DreamLogEntry{
@@ -619,17 +640,65 @@ func (e *Engine) RunDream(ctx context.Context, convKey string, reason string, fo
 	}
 
 	var updatedFiles []string
+	seenFiles := make(map[string]struct{})
+	addUpdated := func(path string) {
+		if path == "" {
+			return
+		}
+		if _, exists := seenFiles[path]; !exists {
+			seenFiles[path] = struct{}{}
+			updatedFiles = append(updatedFiles, path)
+		}
+	}
+
 	for pid, memBody := range dreamOut.PersonMemories {
 		if strings.TrimSpace(memBody) == "" {
 			continue
 		}
 		if path, err := e.contacts.UpdatePersonMemory(pid, memBody); err == nil {
-			updatedFiles = append(updatedFiles, path)
+			addUpdated(path)
 		}
 	}
+	for pid, chMemBody := range dreamOut.PersonChannelMemories {
+		if strings.TrimSpace(chMemBody) == "" {
+			continue
+		}
+		if path, err := e.contacts.UpdatePersonChannelMemory(pid, channelScope, chMemBody); err == nil {
+			addUpdated(path)
+		}
+	}
+
+	identityIDs := make(map[string]struct{})
+	for pid := range dreamOut.PersonNames {
+		identityIDs[pid] = struct{}{}
+	}
+	for pid := range dreamOut.PersonAliases {
+		identityIDs[pid] = struct{}{}
+	}
+	if len(identityIDs) > 0 {
+		sortedIDs := make([]string, 0, len(identityIDs))
+		for pid := range identityIDs {
+			sortedIDs = append(sortedIDs, pid)
+		}
+		sort.Strings(sortedIDs)
+		for _, pid := range sortedIDs {
+			newName := strings.TrimSpace(dreamOut.PersonNames[pid])
+			aliases := dreamOut.PersonAliases[pid]
+			if newName == "" && len(aliases) == 0 {
+				continue
+			}
+			before := peopleMap[pid]
+			if updatedP, err := e.contacts.UpdatePersonIdentityByBot(pid, newName, aliases); err == nil && updatedP != nil {
+				if before == nil || updatedP.Name != before.Name || len(updatedP.Aliases) != len(before.Aliases) {
+					addUpdated(updatedP.FilePath)
+				}
+			}
+		}
+	}
+
 	if group != nil && strings.TrimSpace(dreamOut.GroupMemory) != "" {
 		if path, err := e.contacts.UpdateGroupMemory(group.ID, dreamOut.GroupMemory); err == nil {
-			updatedFiles = append(updatedFiles, path)
+			addUpdated(path)
 		}
 	}
 
@@ -697,8 +766,10 @@ func (e *Engine) ContactGet(kind string, id string) (map[string]any, error) {
 			"aliases":          p.Aliases,
 			"relation":         p.Relation,
 			"accounts":         p.Accounts,
+			"bindings":         p.AllBindings(),
 			"owner_notes":      p.OwnerNotes,
 			"long_term_memory": p.LongTermMemory,
+			"channel_memories": p.ChannelMemories,
 		}, nil
 	case "group":
 		g, err := e.contacts.GetGroup(id)
@@ -709,6 +780,7 @@ func (e *Engine) ContactGet(kind string, id string) (map[string]any, error) {
 			"id":           g.ID,
 			"name":         g.Name,
 			"accounts":     g.Accounts,
+			"bindings":     g.AllBindings(),
 			"owner_notes":  g.OwnerNotes,
 			"group_memory": g.GroupMemory,
 		}, nil
@@ -718,8 +790,10 @@ func (e *Engine) ContactGet(kind string, id string) (map[string]any, error) {
 }
 
 func (e *Engine) ProactiveSend(ctx context.Context, convKey string, channel string, intent string) error {
-	if channel == "" {
+	if strings.TrimSpace(channel) == "" {
 		channel = "webchat"
+	} else {
+		channel = comm.NormalizeChannelName(channel)
 	}
 	selfProf, err := e.contacts.GetSelf()
 	if err != nil {
@@ -730,12 +804,12 @@ func (e *Engine) ProactiveSend(ctx context.Context, convKey string, channel stri
 	if isGroup {
 		targetGroupID = strings.TrimPrefix(convKey, "group:")
 		if g, gErr := e.contacts.GetGroup(targetGroupID); gErr == nil {
-			platformTargetID = g.Accounts[channel]
+			platformTargetID = g.PrimaryAccount(channel)
 		}
 	} else if strings.HasPrefix(convKey, "dm:") {
 		targetPersonID = strings.TrimPrefix(convKey, "dm:")
 		if p, pErr := e.contacts.GetPerson(targetPersonID); pErr == nil {
-			platformTargetID = p.Accounts[channel]
+			platformTargetID = p.PrimaryAccount(channel)
 		}
 	}
 

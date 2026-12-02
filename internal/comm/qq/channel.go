@@ -227,17 +227,24 @@ func (c *Channel) Info() comm.ChannelInfo {
 			"images":    true,
 			"proactive": true,
 		},
+		UI: comm.ChannelUISpec{
+			ShowInChat:       true,
+			AllowWebInput:    false,
+			AllowImageUpload: false,
+			AllowIdentityNew: false,
+			ReadOnlyHint:     "QQ 渠道为只读旁观模式，不支持从网页发消息，请在 QQ 客户端内与机器人互动。",
+		},
 	}
 }
 
 func (c *Channel) Start(ctx context.Context, onMessage comm.InboundHandler) error {
 	cfg := c.cfgMgr.Get().Channels.QQ
 	if !cfg.Enabled {
-		c.setStatus("disabled", "")
+		c.resetStatus("disabled", "")
 		return nil
 	}
 	if strings.TrimSpace(cfg.AppID) == "" || strings.TrimSpace(cfg.ClientSecret) == "" {
-		c.setStatus("unconfigured", "missing app_id or client_secret")
+		c.resetStatus("unconfigured", "missing app_id or client_secret")
 		log.Printf("[qq] channel enabled but missing app_id/client_secret, staying unconfigured")
 		return nil
 	}
@@ -251,13 +258,14 @@ func (c *Channel) Start(ctx context.Context, onMessage comm.InboundHandler) erro
 	c.onMessage = onMessage
 	c.runCtx = runCtx
 	c.cancel = cancel
+	c.lastErr = ""
 	c.mu.Unlock()
 
 	switch c.effectiveMode() {
 	case "webhook":
 		return c.startWebhookServer(runCtx)
 	default:
-		c.setStatus("connecting", "")
+		c.resetStatus("connecting", "")
 		c.wg.Add(1)
 		go c.runWebSocketLoop(runCtx)
 		return nil
@@ -289,7 +297,22 @@ func (c *Channel) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 
-	c.setStatus("stopped", "")
+	nextStatus := "stopped"
+	if !c.cfgMgr.Get().Channels.QQ.Enabled {
+		nextStatus = "disabled"
+	}
+	c.mu.Lock()
+	c.api = nil
+	c.botUser = nil
+	c.runCtx = nil
+	c.status = nextStatus
+	c.lastErr = ""
+	pub := c.publishEvent
+	c.mu.Unlock()
+
+	if pub != nil {
+		pub("channel_status", c.Info())
+	}
 	return nil
 }
 
@@ -378,7 +401,7 @@ func (c *Channel) resolveSendTarget(req comm.SendRequest) (bool, string, error) 
 			}
 			if gid != "" {
 				if g, err := c.contacts.GetGroup(gid); err == nil {
-					targetOpenID = strings.TrimSpace(g.Accounts["qq"])
+					targetOpenID = strings.TrimSpace(g.PrimaryAccount("qq"))
 				}
 			}
 		} else {
@@ -388,7 +411,7 @@ func (c *Channel) resolveSendTarget(req comm.SendRequest) (bool, string, error) 
 			}
 			if pid != "" {
 				if p, err := c.contacts.GetPerson(pid); err == nil {
-					targetOpenID = strings.TrimSpace(p.Accounts["qq"])
+					targetOpenID = strings.TrimSpace(p.PrimaryAccount("qq"))
 				}
 			}
 		}
@@ -818,7 +841,7 @@ func (c *Channel) resolvePerson(openID, unionOpenID, nameHint string) (*comm.Per
 	if unionOpenID != "" && unionOpenID != openID {
 		if people, err := c.contacts.ListPeople(); err == nil {
 			for _, p := range people {
-				if p.Accounts["qq"] == unionOpenID || p.Accounts["qq_union"] == unionOpenID {
+				if p.MatchAccount("qq", unionOpenID) || p.MatchAccount("qq_union", unionOpenID) {
 					return p, false, nil
 				}
 			}
@@ -836,7 +859,7 @@ func (c *Channel) hasGroupByOpenID(groupOpenID string) bool {
 		return false
 	}
 	for _, g := range groups {
-		if g.Accounts["qq"] == groupOpenID {
+		if g.MatchAccount("qq", groupOpenID) {
 			return true
 		}
 	}
@@ -873,9 +896,21 @@ func (c *Channel) setStatus(status, errMsg string) {
 	changed := c.status != status || c.lastErr != errMsg
 	c.status = status
 	c.lastErr = errMsg
+	pub := c.publishEvent
 	c.mu.Unlock()
-	if changed && c.publishEvent != nil {
-		c.publishEvent("channel_status", c.Info())
+	if changed && pub != nil {
+		pub("channel_status", c.Info())
+	}
+}
+
+func (c *Channel) resetStatus(status, errMsg string) {
+	c.mu.Lock()
+	c.status = status
+	c.lastErr = errMsg
+	pub := c.publishEvent
+	c.mu.Unlock()
+	if pub != nil {
+		pub("channel_status", c.Info())
 	}
 }
 

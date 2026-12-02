@@ -6,6 +6,7 @@ import (
 	"log"
 	"sort"
 	"sync"
+	"time"
 )
 
 type InboundHandler func(ctx context.Context, msg Message)
@@ -20,6 +21,14 @@ type SendRequest struct {
 	Bubble           OutgoingBubble
 }
 
+type ChannelUISpec struct {
+	ShowInChat       bool   `json:"show_in_chat"`
+	AllowWebInput    bool   `json:"allow_web_input"`
+	AllowImageUpload bool   `json:"allow_image_upload"`
+	AllowIdentityNew bool   `json:"allow_identity_new"`
+	ReadOnlyHint     string `json:"read_only_hint,omitempty"`
+}
+
 type ChannelInfo struct {
 	Name         string          `json:"name"`
 	DisplayName  string          `json:"display_name"`
@@ -28,6 +37,21 @@ type ChannelInfo struct {
 	Status       string          `json:"status"` // "online" | "disabled" | "planned" | "error"
 	Description  string          `json:"description"`
 	Capabilities map[string]bool `json:"capabilities,omitempty"`
+	UI           ChannelUISpec   `json:"ui"`
+}
+
+type WebInputRequest struct {
+	ConvKey       string
+	SenderAccount string
+	SenderName    string
+	Text          string
+	ImageDataURL  string
+}
+
+type WebInputResult struct {
+	ConvKey         string  `json:"conv_key"`
+	Person          *Person `json:"person,omitempty"`
+	StrangerCreated bool    `json:"stranger_created,omitempty"`
 }
 
 type Channel interface {
@@ -36,6 +60,12 @@ type Channel interface {
 	Start(ctx context.Context, onMessage InboundHandler) error
 	Send(ctx context.Context, req SendRequest) error
 	Stop(ctx context.Context) error
+}
+
+// WebInputChannel is an optional interface implemented by channels that accept direct messages from the Web Dashboard.
+type WebInputChannel interface {
+	Channel
+	SubmitWebInput(ctx context.Context, req WebInputRequest) (*WebInputResult, error)
 }
 
 // ChannelRegistry manages all registered chat channels uniformly.
@@ -77,6 +107,49 @@ func (r *ChannelRegistry) Get(name string) (Channel, bool) {
 		return ch, ok
 	}
 	return nil, false
+}
+
+// GetWebInput returns the channel as a WebInputChannel only if it exists, implements WebInputChannel,
+// and declares UI.AllowWebInput == true.
+func (r *ChannelRegistry) GetWebInput(name string) (WebInputChannel, bool) {
+	ch, ok := r.Get(name)
+	if !ok || ch == nil {
+		return nil, false
+	}
+	wc, ok := ch.(WebInputChannel)
+	if !ok {
+		return nil, false
+	}
+	if !ch.Info().UI.AllowWebInput {
+		return nil, false
+	}
+	return wc, true
+}
+
+// RestartChannel stops a registered channel with a short timeout and restarts it if it is still enabled.
+func (r *ChannelRegistry) RestartChannel(ctx context.Context, name string, onMessage InboundHandler) error {
+	ch, ok := r.Get(name)
+	if !ok || ch == nil {
+		return fmt.Errorf("channel %q not found", name)
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ch.Stop(stopCtx); err != nil {
+		log.Printf("[comm] stop channel %q during restart error: %v", ch.Name(), err)
+	}
+
+	info := ch.Info()
+	if !info.Enabled {
+		log.Printf("[comm] channel %q is disabled, keeping stopped", info.Name)
+		return nil
+	}
+
+	if err := ch.Start(ctx, onMessage); err != nil {
+		return fmt.Errorf("restart channel %s: %w", info.Name, err)
+	}
+	log.Printf("[comm] channel %q restarted (%s)", info.Name, info.DisplayName)
+	return nil
 }
 
 func (r *ChannelRegistry) ListInfo() []ChannelInfo {

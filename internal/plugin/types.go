@@ -133,6 +133,20 @@ type PluginInfo struct {
 	Enabled     bool           `json:"enabled"`
 	Status      string         `json:"status"`
 	Config      map[string]any `json:"config,omitempty"`
+	Dir         string         `json:"dir,omitempty"`
+	Command     []string       `json:"command,omitempty"`
+	TimeoutSec  int            `json:"timeout_sec,omitempty"`
+	Restarts    int            `json:"restarts,omitempty"`
+	HasManifest bool           `json:"has_manifest,omitempty"`
+}
+
+type ExternalManifestView struct {
+	Name       string         `json:"name"`
+	Path       string         `json:"path"`
+	RawYAML    string         `json:"raw_yaml"`
+	Config     map[string]any `json:"config,omitempty"`
+	TimeoutSec int            `json:"timeout_sec"`
+	Enabled    bool           `json:"enabled"`
 }
 
 // BasePlugin provides no-op defaults for hooks so concrete plugins only implement what they need.
